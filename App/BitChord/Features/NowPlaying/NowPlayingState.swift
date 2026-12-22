@@ -193,7 +193,7 @@ enum PlayerSkipSwipe {
     /// What a release after `translation` points of horizontal travel does. Towards the leading
     /// edge is "next" (left in a left-to-right layout, right in a right-to-left one).
     static func outcome(translation: CGFloat, controlsLocked: Bool, rightToLeft: Bool = false) -> Outcome {
-        let towardsLeading = rightToLeft ? translation : -translation
+        let towardsLeading = -translation
         let crossed = abs(translation) >= threshold
         if controlsLocked { return crossed ? .blocked : .none }
         guard crossed else { return .none }
