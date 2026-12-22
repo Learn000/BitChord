@@ -449,7 +449,8 @@ public actor StreamResolver {
         // The embedded player's URL, refused at first: waited out only if no other client can play
         // the track (see `waitOut`).
         var warmingUp: ExtractedStream?
-        for _ in 0..<max(1, configuration.catalog.count) {
+        var retriedWithFreshVisitor = false
+        for _ in 0..<(max(1, configuration.catalog.count) + 1) {
             try Task.checkCancellation()
             switch await extractor.extract(
                 videoId: videoId,
@@ -496,6 +497,13 @@ public actor StreamResolver {
                     TrackLog.w(Self.logCategory, "YouTube: \(reason)", about: videoId)
                     streamLog.warning("\(videoId, privacy: .public) is not playable: \(reason, privacy: .public); not asking again for \(Int(self.configuration.unplayableTTL / 60)) minutes")
                     throw StreamResolutionError.permanentlyUnplayable(reason: reason)
+                }
+                if !retriedWithFreshVisitor {
+                    retriedWithFreshVisitor = true
+                    TrackLog.w(Self.logCategory, "YouTube: retrying once with a fresh visitor id", about: videoId)
+                    _ = await visitorData.visitorData(refresh: true)
+                    skip.removeAll()
+                    continue
                 }
                 streamLog.warning("resolve failed for \(videoId, privacy: .public): \(detail, privacy: .public)")
                 TrackLog.w(Self.logCategory, "YouTube: no client could play it (\(Int(now().timeIntervalSince(started) * 1000))ms): \(detail)",
