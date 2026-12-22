@@ -134,6 +134,8 @@ final class TopPicksModel {
     ) async -> [Song] {
         do {
             if pick.kind == .mood {
+                let songs = try await moodQueue(for: pick, catalog: catalog)
+                if !songs.isEmpty { return songs }
                 return try await moodQueue(for: pick, catalog: catalog)
             }
             guard let target = pick.watch else { return [] }
