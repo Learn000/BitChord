@@ -1,0 +1,29 @@
+name: Build IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: |
+          for candidate in /Applications/Xcode_26.6.app /Applications/Xcode_27.app /Applications/Xcode.app; do
+            if [ -d "$candidate/Contents/Developer" ]; then
+              echo "DEVELOPER_DIR=$candidate/Contents/Developer" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+      - name: Build IPA
+        run: |
+          chmod +x scripts/make-ipa.sh scripts/verify-ipa.sh
+          JOBS=3 scripts/make-ipa.sh
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: BitChord-ipa
+          path: build/*.ipa
+          retention-days: 7
