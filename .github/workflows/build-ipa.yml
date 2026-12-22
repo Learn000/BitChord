@@ -19,6 +19,7 @@ jobs:
           done
       - name: Build IPA
         run: |
+          printf 'GOOGLE_DRIVE_CLIENT_ID = 000000000000-dummy.apps.googleusercontent.com\nGOOGLE_DRIVE_CALLBACK_SCHEME = com.googleusercontent.apps.000000000000-dummy\n' > Local.xcconfig
           chmod +x scripts/make-ipa.sh scripts/verify-ipa.sh
           JOBS=3 scripts/make-ipa.sh
       - name: Upload IPA
