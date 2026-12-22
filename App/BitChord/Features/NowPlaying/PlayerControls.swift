@@ -386,6 +386,7 @@ struct PlayerTransportRow: View {
             .accessibilityIdentifier("nowPlaying.next")
             Spacer(minLength: 0)
         }
+        .environment(\.layoutDirection, .leftToRight)
         .buttonStyle(PlayerGlyphButtonStyle())
         .foregroundStyle(.white)
         .artworkInk()
