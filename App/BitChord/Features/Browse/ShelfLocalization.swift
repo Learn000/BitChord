@@ -17,7 +17,7 @@ enum ShelfLocalization {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         return matches(trimmed, "Speed dial", "Panggilan cepat", "Quay số nhanh", "スピードダイヤル",
                        "스피드 다이얼", "Listen again", "Nghe lại", "もう一度聴く", "Dengarkan lagi",
-                       "Putar ulang", "다시 듣기", L10n.speedDial, L10n.shelfListenAgain)
+                       "Putar ulang", "다시 듣기", "האזנה חוזרת", L10n.speedDial, L10n.shelfListenAgain)
     }
 
     /// A shelf heading in the app's language.
