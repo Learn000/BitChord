@@ -22,8 +22,8 @@ enum MiniPlayerSwipe: Hashable {
         guard abs(dx) > abs(dy) else { return .none }
         let crossed = dx <= -threshold || dx >= threshold
         if locked { return crossed ? .blocked : .none }
-        if dx <= -threshold { return .next }
-        if dx >= threshold { return .previous }
+        if dx <= -threshold { return .previous }
+        if dx >= threshold { return .next }
         return .none
     }
 }
