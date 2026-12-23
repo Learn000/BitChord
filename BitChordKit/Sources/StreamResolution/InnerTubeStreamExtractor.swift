@@ -244,34 +244,33 @@ actor InnerTubeStreamExtractor {
     /// requests are running, a failure must never cancel a potentially playable answer.
     private func race(_ first: StreamClientProfile, _ backup: StreamClientProfile, videoId: String,
                       selection: StreamSelection, auth: StreamAuthSession?, probe: StreamURLProbe) async -> [String: Attempt] {
-        await withTaskGroup(of: (String, Attempt)?.self) { group in
-            group.addTask {
-                (first.id, await self.ask(first, videoId: videoId, selection: selection, auth: auth, probe: probe, racing: true))
+        // Unstructured tasks, not a task group: a group waits for every child even after cancelAll(), so a loser stuck minting a PoToken or in a 10-second player request held the winner (and the song) for its whole duration. The loser here is cancelled and simply not awaited.         let (events, continuation) = AsyncStream<(String, Attempt)?>.makeStream()
+            let (events, continuation) = AsyncStream<(String, Attempt)?>.makeStream(); var backupTask: Task<Void, Never>?; let firstTask = Task {
+                continuation.yield((first.id, await self.ask(first, videoId: videoId, selection: selection, auth: auth, probe: probe, racing: true))))
             }
-            group.addTask {
+            backupTask = Task {
                 // A nil result is the deadline. On early completion the loop has already exited.
                 try? await Task.sleep(for: .milliseconds((first.usesPoToken || first.usesPlayerScript || first.embedsPage) ? 0 : 500))
-                return nil
+                if !Task.isCancelled { continuation.yield(nil) }
             }
             var answers: [String: Attempt] = [:]
             var startedBackup = false
-            for await result in group {
+            for await result in events {
                 if Task.isCancelled { break }
                 guard let (id, answer) = result else {
                     startedBackup = true
                     TrackLog.d("Streams", "Still waiting for \(first.id) (slow client), also asking \(backup.id)", about: videoId)
-                    group.addTask {
-                        (backup.id, await self.ask(backup, videoId: videoId, selection: selection, auth: nil, probe: probe, racing: true))
+                    backupTask = Task {
+                        continuation.yield((backup.id, await self.ask(backup, videoId: videoId, selection: selection, auth: nil, probe: probe, racing: true))))
                     }
                     continue
                 }
                 answers[id] = answer
-                if !startedBackup || answer.stream?.probeCheck?.verdict == .ok { break }
+                if !startedBackup || (answer.stream != nil && answer.stream?.probeCheck?.verdict != .refused) || answers.count == 2 { break } // usable = not refused; an unreachable probe is playable, waiting for the other client was seconds of silence             if !startedBackup || (answer.stream != nil && answer.stream?.probeCheck?.verdict != .refused) || answers.count == 2 { break }
             }
-            group.cancelAll()
+            firstTask.cancel(); backupTask?.cancel(); continuation.finish()
             return answers
-        }
-    }
+}
 
     private func ask(_ profile: StreamClientProfile, videoId: String, selection: StreamSelection,
                      auth: StreamAuthSession?, probe: StreamURLProbe?, racing: Bool = false) async -> Attempt {
