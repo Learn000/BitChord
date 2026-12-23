@@ -1088,6 +1088,7 @@ final class PlayerController {
 
     /// Stops active playback, deactivates the audio session, and clears current engine state while preserving the saved queue.
     func stopPlaybackForIdle() {
+        endStartPlaybackBackgroundTask()
         karaoke?.stop()
         musicOnlyHold = nil
         transportGeneration &+= 1
@@ -1136,6 +1137,7 @@ final class PlayerController {
         if pendingQueueUndo != nil { dismissQueueUndo() }
         transportGeneration &+= 1
         guard let song = change.song else {
+            endStartPlaybackBackgroundTask()
             karaoke?.stop()
             engine.stop()
             currentStream = nil
@@ -1163,12 +1165,18 @@ final class PlayerController {
         if followingEngine, engineBase == itemID {
             // The engine got here first (a gapless advance, a crossfade, repeat-one, a skip past an
             // unplayable track); only a pause the queue asks for is left to apply.
-            if playWhenReady == false { engine.pause() }
+            if playWhenReady == false {
+                endStartPlaybackBackgroundTask()
+                engine.pause()
+            }
             return
         }
         if change.reason == .restartCurrent, engineBase == itemID {
             engine.seek(to: 0)
-            if playWhenReady == true { engine.play() }
+            if playWhenReady == true {
+            beginStartPlaybackBackgroundTask()
+            engine.play()
+        }
             return
         }
         if engineBase != itemID { currentStream = nil }
@@ -1177,6 +1185,11 @@ final class PlayerController {
         if change.reason == .restored {
             engine.restore(item, startingAt: start)
         } else {
+            if playWhenReady == true || (playWhenReady == nil && engine.playWhenReady) {
+                beginStartPlaybackBackgroundTask()
+            } else if playWhenReady == false {
+                endStartPlaybackBackgroundTask()
+            }
             engine.load(item, startingAt: start, playWhenReady: playWhenReady)
         }
     }
@@ -1435,6 +1448,7 @@ final class PlayerController {
     private func reportPlayingIfChanged() {
         guard let song = currentSong else { return }
         let playing = engine.isPlaying
+        if playing { endStartPlaybackBackgroundTask() }
         guard playing != lastReportedPlaying else { return }
         lastReportedPlaying = playing
         let positionMs = Int64(engine.position * 1_000)
