@@ -276,11 +276,12 @@ final class PlaybackDeck: TransitionDeck {
 
     /// Starts the player on what it has: a track sounds as soon as its first samples decode, not
     /// once AVPlayer judges the buffer "likely to keep up", which on a fresh stream costs a second
-    /// or more of silence after the bytes are already in. Waiting to minimise stalls stays on, so a
-    /// stall (or a start with nothing buffered yet) waits and shows as buffering; what ends that
+    /// or more of silence after the bytes are already in. Waiting to minimise stalls is off and
+    /// the item asks for a 20-second forward buffer, so playback starts on the first bytes; what ends a
     /// wait is ``startIfBuffered()``, not AVPlayer's guess at the link.
     private func startPlayer() {
-        player.automaticallyWaitsToMinimizeStalling = true
+        player.automaticallyWaitsToMinimizeStalling = false
+        current?.playerItem.preferredForwardBufferDuration = 20
         player.playImmediately(atRate: player.defaultRate > 0 ? player.defaultRate : 1)
     }
 
