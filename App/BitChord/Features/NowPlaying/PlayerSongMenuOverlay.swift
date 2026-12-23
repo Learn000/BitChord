@@ -456,7 +456,15 @@ private struct PlayerSongMenuOverlay: View {
             FrostedMenuLoadingRow(symbol: AppSymbol.artist, label: L10n.openArtist)
         }
         FrostedMenuRow(
-            symbol: "info.circle",
+                symbol: player.isArtistBlocked(song) ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.xmark",
+                label: player.isArtistBlocked(song) ? "בטל חסימת אמן" : "חסום אמן",
+                subtitle: nonEmpty(song.artist),
+                identifier: "songActions.blockArtist"
+            ) {
+                onRequestDismiss(false) { player.toggleBlockedArtist(for: song) }
+            }
+            FrostedMenuRow(
+                symbol: "info.circle",
             label: "Song Info",
             value: loader.mediaDetails?.year,
             identifier: "songActions.songInfo"
