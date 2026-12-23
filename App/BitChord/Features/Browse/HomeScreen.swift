@@ -190,21 +190,9 @@ struct HomeScreen: View {
     }
 
     private var homeHeader: some View {
-        HStack(alignment: .center, spacing: 14) {
-            WaveMark(height: 31, tint: .primary)
-            if let badge = replayBadge {
-                ReplayYearButton(badge: badge, height: 22) {
-                    guard let replayYear else { return }
-                    model.player.pause()
-                    presentedReplayYear = PresentedReplayYear(model: replayYear)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, BrowseMetrics.gutter)
-        .padding(.top, 2)
-        .padding(.bottom, 14)
-        .accessibilityIdentifier("home.header")
+            Color.clear
+                .frame(height: 2)
+                .accessibilityIdentifier("home.header")
     }
 
     @ViewBuilder
