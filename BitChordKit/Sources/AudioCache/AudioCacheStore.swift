@@ -48,7 +48,7 @@ actor AudioCacheStore {
     /// How long a free-space reading is trusted.
     static let capacityTTL: TimeInterval = 10
     /// How long touched-span timestamps wait before being written back.
-    static let flushDelay: Duration = .seconds(2)
+    static let flushDelay: Duration = .seconds(15)
     private static let maxOpenFiles = 24
     /// Bump only for incompatible changes to cache keys, audio layout or index records.
     /// Each entry carries this version so compatible songs survive app updates.

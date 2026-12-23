@@ -250,7 +250,7 @@ actor InnerTubeStreamExtractor {
             }
             group.addTask {
                 // A nil result is the deadline. On early completion the loop has already exited.
-                try? await Task.sleep(for: .milliseconds(1500))
+                try? await Task.sleep(for: .milliseconds((first.usesPoToken || first.usesPlayerScript || first.embedsPage) ? 0 : 500))
                 return nil
             }
             var answers: [String: Attempt] = [:]
@@ -259,7 +259,7 @@ actor InnerTubeStreamExtractor {
                 if Task.isCancelled { break }
                 guard let (id, answer) = result else {
                     startedBackup = true
-                    TrackLog.d("Streams", "Still waiting for \(first.id) after 1.5s, also asking \(backup.id)", about: videoId)
+                    TrackLog.d("Streams", "Still waiting for \(first.id) (slow client), also asking \(backup.id)", about: videoId)
                     group.addTask {
                         (backup.id, await self.ask(backup, videoId: videoId, selection: selection, auth: nil, probe: probe, racing: true))
                     }
