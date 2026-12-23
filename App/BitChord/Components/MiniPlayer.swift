@@ -100,7 +100,7 @@ struct MiniPlayer: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .trailingEdgeFade(active: isInline)
-            .offset(x: dragOffset * 0.35)
+            .offset(x: -dragOffset * 0.35)
 
             if !isInline {
                 nextButton
