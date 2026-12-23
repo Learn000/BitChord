@@ -6,6 +6,7 @@ import Observation
 import Playback
 import PlaybackPolicy
 import PlaybackQueue
+import UIKit
 
 // Ports playback/PlayerConnection.kt (the UI's view of the player) and the controller glue
 // PlaybackService.kt and MainActivity.kt spread between them: the queue model (PlaybackQueue)
@@ -186,6 +187,8 @@ final class PlayerController {
     /// its position onto the new item, so on a preloaded advance it carries the track before's end.
     @ObservationIgnored private var awaitingFirstCheckpoint: String?
     @ObservationIgnored private var lastReportedPlaying = false
+    @ObservationIgnored private var startPlaybackBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    @ObservationIgnored private var startPlaybackTimeout: Task<Void, Never>?
     @ObservationIgnored private var reopenCount = 0
     @ObservationIgnored private var transportGeneration = 0
     @ObservationIgnored private var holdingTransitionsForSwap = false
@@ -360,6 +363,31 @@ final class PlayerController {
         return likeState.status(for: song.videoId) ?? .indifferent
     }
 
+    /// Keeps the app alive while a tapped song is still resolving/loading, so leaving
+    /// the app before playback starts does not suspend it mid-load. Ended as soon as
+    /// playback actually starts, or after 25 seconds at the latest.
+    private func beginStartPlaybackBackgroundTask() {
+        endStartPlaybackBackgroundTask()
+        guard !engine.isPlaying else { return }
+        startPlaybackBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "start-playback") { [weak self] in
+            Task { @MainActor in self?.endStartPlaybackBackgroundTask() }
+        }
+        guard startPlaybackBackgroundTask != .invalid else { return }
+        startPlaybackTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(25))
+            guard !Task.isCancelled else { return }
+            self?.endStartPlaybackBackgroundTask()
+        }
+    }
+
+    private func endStartPlaybackBackgroundTask() {
+        startPlaybackTimeout?.cancel()
+        startPlaybackTimeout = nil
+        guard startPlaybackBackgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(startPlaybackBackgroundTask)
+        startPlaybackBackgroundTask = .invalid
+    }
+
     // MARK: - Starting playback
 
     /// Plays `songs` (an album, playlist, artist's songs, history…) from `startAt`, with the rest of
@@ -531,6 +559,7 @@ final class PlayerController {
     }
 
     private func playNow() {
+        beginStartPlaybackBackgroundTask()
         guard currentSong != nil else { return }
         if engine.currentItem == nil, let song = currentSong {
             // Restored or failed before it ever opened: load it now.
@@ -549,6 +578,7 @@ final class PlayerController {
     }
 
     func pause() {
+        endStartPlaybackBackgroundTask()
         musicOnlyHold = nil
         transportGeneration &+= 1
         if let partyTransport, isInParty {
