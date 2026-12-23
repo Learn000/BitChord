@@ -6,6 +6,7 @@
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Find Your Mood" } },
         "fa" : { "stringUnit" : { "state" : "translated", "value" : "حال‌وهوایتان را پیدا کنید" } },
+        "he" : { "stringUnit" : { "state" : "translated", "value" : "מצא את מצב הרוח שלך" } },
         "ko" : { "stringUnit" : { "state" : "translated", "value" : "내 기분에 맞는 음악" } },
         "sv" : { "stringUnit" : { "state" : "translated", "value" : "Hitta din stämning" } },
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "尋找你的心情" } }
@@ -698,6 +699,7 @@
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Top Picks for You" } },
         "fa" : { "stringUnit" : { "state" : "translated", "value" : "برگزیده‌های شما" } },
+        "he" : { "stringUnit" : { "state" : "translated", "value" : "הבחירות המובילות בשבילך" } },
         "ko" : { "stringUnit" : { "state" : "translated", "value" : "나를 위한 추천" } },
         "sv" : { "stringUnit" : { "state" : "translated", "value" : "Utvalt för dig" } },
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "為你精選" } }
