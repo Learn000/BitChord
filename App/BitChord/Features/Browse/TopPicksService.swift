@@ -540,25 +540,51 @@ final class TopPicksModel {
 
     private static func moodQueue(for pick: TopPick, catalog: BrowseCatalog) async throws -> [Song] {
         guard let mood = pick.mood else { return [] }
-        let shelves = try await catalog.moodGenreShelves(browseId: TopPickMood.categoryBrowseId, params: mood.params)
+        func searchFallback() async -> [Song] {
+            var seenQueries = Set<String>()
+            let queries = ([mood.displayName + (pick.hints.first.map { " " + $0 } ?? ""), mood.displayName] + mood.shelfWords.prefix(2).map { $0 + " music" } + pick.hints.prefix(2).map { $0 + " " + mood.displayName }).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && seenQueries.insert($0.lowercased()).inserted }
+            for query in queries {
+                do {
+                    let found = try await catalog.searchPage(query: query, filter: .songs).rows.compactMap(\.trackSong)
+                    if !found.isEmpty { return Array(distinctByVideoId(found).prefix(moodQueueSize)) }
+                } catch { continue }
+            }
+            return []
+        }
+        let shelves: [HomeShelf]
+        do {
+            shelves = try await catalog.moodGenreShelves(browseId: TopPickMood.categoryBrowseId, params: mood.params)
+        } catch {
+            return await searchFallback()
+        }
         func playlists(in shelf: HomeShelf) -> [ShelfItem] {
             shelf.items.filter { $0.browseId?.hasPrefix("VL") == true }
         }
-        let candidates = shelves.filter { !playlists(in: $0).isEmpty }
+        var candidates = shelves.filter { !playlists(in: $0).isEmpty }
+        let useAnyItems = candidates.isEmpty
+        if useAnyItems { candidates = shelves.filter { $0.items.contains { $0.browseId != nil } } }
+        func shelfPlaylists(_ shelf: HomeShelf) -> [ShelfItem] { useAnyItems ? shelf.items.filter { $0.browseId != nil } : playlists(in: shelf) }
         func score(_ shelf: HomeShelf) -> Int {
             let lower = shelf.title.lowercased()
             let wordScore = 2 * mood.shelfWords.filter { lower.contains($0) }.count
             let hintScore = pick.hints.filter { !$0.isEmpty && lower.contains($0) }.count
             return wordScore + hintScore
         }
+        if candidates.isEmpty { return await searchFallback() }
         guard let bestScore = candidates.map(score).max(),
               let chosenShelf = candidates.filter({ score($0) == bestScore }).randomElement()
         else {
             return []
         }
-        let selected = Array(playlists(in: chosenShelf).prefix(6).shuffled().prefix(moodPlaylistSample))
-        let songs = await withTaskGroup(of: [Song].self) { group -> [Song] in
-            for item in selected {
+        let firstSample = Array(shelfPlaylists(chosenShelf).prefix(6).shuffled().prefix(moodPlaylistSample))
+        var seenPlaylists = Set(firstSample.compactMap(\.browseId))
+        let extraPlaylists = (shelfPlaylists(chosenShelf).shuffled() + candidates.sorted { score($0) > score($1) }.flatMap { shelfPlaylists($0).shuffled() }).filter { item in guard let id = item.browseId else { return false }; return seenPlaylists.insert(id).inserted }
+        let orderedPlaylists = Array((firstSample + extraPlaylists).prefix(12))
+        func loadSongs(from items: [ShelfItem]) async -> [Song] {
+            await withTaskGroup(of: [Song].self) { group -> [Song] in
+                for item in items {
+        
+            
                 guard let browseId = item.browseId else { continue }
                 group.addTask {
                     let playlistId = stripVLPrefix(browseId)
@@ -579,6 +605,15 @@ final class TopPicksModel {
             for await batch in group { all.append(contentsOf: batch) }
             return all
         }
+        }
+        var songs: [Song] = []
+        var start = 0
+        while songs.isEmpty, start < orderedPlaylists.count {
+            let batch = Array(orderedPlaylists[start..<min(start + moodPlaylistSample, orderedPlaylists.count)])
+            songs = await loadSongs(from: batch)
+            start += moodPlaylistSample
+        }
+        if songs.isEmpty { return await searchFallback() }
         return Array(distinctByVideoId(songs).shuffled().prefix(moodQueueSize))
     }
 
