@@ -289,7 +289,7 @@ final class PlaybackDeck: TransitionDeck {
     /// stall: Android's `START_PLAYBACK_MS` and `RESUME_PLAYBACK_MS`. More after a stall, which says
     /// the link really is struggling and a second in hand only buys the next one.
     static let startBuffer: TimeInterval = 1.75
-    static let resumeBuffer: TimeInterval = 3
+    static let resumeBuffer: TimeInterval = 2
 
     /// Starts a deck that wants to play and is waiting for AVPlayer to judge its stream fast enough,
     /// once ``startBuffer`` (``resumeBuffer`` after a stall) is buffered at the playhead.
