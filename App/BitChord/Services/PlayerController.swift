@@ -13,6 +13,45 @@ import UIKit
 // drives the engine (Playback), the engine reports back, and everything the UI shows about
 // playback is read from here.
 
+/// Artists the user blocked: their songs are skipped automatically. Persisted as a set of
+/// "id:<artistId>" / "name:<lowercased artist>" keys, so a block still matches when a song
+/// carries only one of the two.
+enum BlockedArtists {
+    private static let key = "blockedArtists.v1"
+
+    private static var all: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+    }
+
+    private static func keys(for song: Song) -> [String] {
+        var keys: [String] = []
+        if let artistId = song.artistId, !artistId.isEmpty { keys.append("id:" + artistId) }
+        let name = song.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !name.isEmpty { keys.append("name:" + name) }
+        return keys
+    }
+
+    static func isBlocked(_ song: Song) -> Bool {
+        let blocked = all
+        return !blocked.isEmpty && keys(for: song).contains { blocked.contains($0) }
+    }
+
+    /// Toggles the block for the song's artist; returns whether they are blocked now.
+    @discardableResult
+    static func toggle(_ song: Song) -> Bool {
+        var blocked = all
+        let songKeys = keys(for: song)
+        let nowBlocked = !songKeys.contains { blocked.contains($0) }
+        if nowBlocked {
+            blocked.formUnion(songKeys)
+        } else {
+            blocked.subtract(songKeys)
+        }
+        UserDefaults.standard.set(Array(blocked), forKey: key)
+        return nowBlocked
+    }
+}
+
 /// Where the player is, for the mini player's spinner and the audio pipeline readout.
 enum PipelineStatus: Hashable {
     /// Nothing loaded.
@@ -189,6 +228,7 @@ final class PlayerController {
     @ObservationIgnored private var lastReportedPlaying = false
     @ObservationIgnored private var startPlaybackBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var startPlaybackTimeout: Task<Void, Never>?
+    @ObservationIgnored private var consecutiveBlockedSkips = 0
     @ObservationIgnored private var reopenCount = 0
     @ObservationIgnored private var transportGeneration = 0
     @ObservationIgnored private var holdingTransitionsForSwap = false
@@ -559,8 +599,12 @@ final class PlayerController {
     }
 
     private func playNow() {
+        guard let song = currentSong else { return }
+        if BlockedArtists.isBlocked(song) {
+            skipBlockedArtistSongIfNeeded()
+            return
+        }
         beginStartPlaybackBackgroundTask()
-        guard currentSong != nil else { return }
         if engine.currentItem == nil, let song = currentSong {
             // Restored or failed before it ever opened: load it now.
             engine.load(sources.item(for: song), startingAt: 0, playWhenReady: true)
@@ -714,6 +758,32 @@ final class PlayerController {
             } catch {
                 DebugLog.w("Player", "rating \(videoId) failed", error: error)
             }
+        }
+    }
+
+    // MARK: - Blocked artists
+
+    func isArtistBlocked(_ song: Song) -> Bool { BlockedArtists.isBlocked(song) }
+
+    /// Blocks or unblocks the song's artist. Blocking the artist who is playing skips the song.
+    func toggleBlockedArtist(for song: Song) {
+        let nowBlocked = BlockedArtists.toggle(song)
+        consecutiveBlockedSkips = 0
+        if nowBlocked, currentSong?.videoId == song.videoId {
+            skipBlockedArtistSongIfNeeded()
+        }
+    }
+
+    /// Skips the current song when its artist is blocked. Stops after as many consecutive
+    /// skips as the queue has songs, so an all-blocked queue pauses instead of looping.
+    private func skipBlockedArtistSongIfNeeded() {
+        guard let song = currentSong, BlockedArtists.isBlocked(song), !controlsLocked else { return }
+        consecutiveBlockedSkips += 1
+        guard consecutiveBlockedSkips <= max(queue.state.songs.count, 1), next() else {
+            consecutiveBlockedSkips = 0
+            engine.pause()
+            endStartPlaybackBackgroundTask()
+            return
         }
     }
 
@@ -1161,6 +1231,15 @@ final class PlayerController {
         case .play: true
         case .keep: nil
         case .pause: false
+        }
+        if BlockedArtists.isBlocked(song) {
+            if change.reason != .restored, playWhenReady != false {
+                // Deferred: skipping re-enters this callback for the next song.
+                Task { @MainActor [weak self] in self?.skipBlockedArtistSongIfNeeded() }
+                return
+            }
+        } else {
+            consecutiveBlockedSkips = 0
         }
         if followingEngine, engineBase == itemID {
             // The engine got here first (a gapless advance, a crossfade, repeat-one, a skip past an
