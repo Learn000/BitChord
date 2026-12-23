@@ -1,0 +1,15 @@
+workflows:
+  bitchord-ipa:
+    name: BitChord IPA
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build IPA
+        script: |
+          printf 'GOOGLE_DRIVE_CLIENT_ID = 000000000000-dummy.apps.googleusercontent.com\nGOOGLE_DRIVE_CALLBACK_SCHEME = com.googleusercontent.apps.000000000000-dummy\n' > Local.xcconfig
+          chmod +x scripts/make-ipa.sh scripts/verify-ipa.sh
+          JOBS=3 scripts/make-ipa.sh
+    artifacts:
+      - build/*.ipa
