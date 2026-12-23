@@ -181,6 +181,7 @@ final class PlayerController {
     /// before announcing a track it had to open itself (nothing preloaded, or a skip), so the
     /// track that just ended is read from here.
     @ObservationIgnored private var lastCheckpointMs: [String: Int64] = [:]
+    @ObservationIgnored private var lastFlush = Date.distantPast
     /// The item whose first checkpoint is still to come: the engine takes it before it has moved
     /// its position onto the new item, so on a preloaded advance it carries the track before's end.
     @ObservationIgnored private var awaitingFirstCheckpoint: String?
@@ -1507,6 +1508,10 @@ extension PlayerController: AudioPlayerEngineDelegate {
             lastCheckpointMs[checkpointed] = positionMs
         }
         queue.recordPlayhead(positionMs: positionMs, isPlaying: checkpoint.isPlaying)
+        if Date().timeIntervalSince(lastFlush) >= 5 {
+            lastFlush = Date()
+            flushPersistence()
+        }
         reportPlayingIfChanged()
         // The progress sample's backstop (Android's five-second `reportProgress`): a track skipped
         // to directly may not be resolved yet when its transition comes and goes, and this is what
