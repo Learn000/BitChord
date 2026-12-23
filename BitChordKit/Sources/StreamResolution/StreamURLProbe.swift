@@ -33,7 +33,7 @@ struct StreamURLProbe: Sendable {
 
     let session: URLSession
     /// Short, because waiting out a long timeout is indistinguishable from the stall being tested for.
-    var timeout: TimeInterval = 6
+    var timeout: TimeInterval = 2.5 // a refusal answers at once; past this the verdict is unreachable, which the race now plays anyway instead of waiting out the probe
 
     /// Where googlevideo stops authorising some clients' URLs (InnerTubeX: "CDN 403 after 1 MiB").
     static let authBoundaryBytes: Int64 = 1024 * 1024
