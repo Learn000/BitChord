@@ -295,15 +295,18 @@ struct SwipeToQueue: ViewModifier {
     let action: () -> Void
 
     static let threshold: CGFloat = 80
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var offset: CGFloat = 0
+
+    private var isRTL: Bool { layoutDirection == .rightToLeft }
     @State private var armed = false
     @GestureState private var dragging = false
 
     func body(content: Content) -> some View {
         if enabled {
             content
-                .offset(x: offset)
-                .background(alignment: .leading) {
+                .offset(x: isRTL ? -offset : offset)
+                .background(alignment: isRTL ? .trailing : .leading) {
                     if offset > 4 {
                         Image(systemName: playNext ? AppSymbol.playNext : AppSymbol.addToQueue)
                             .font(.system(size: 20, weight: .semibold))
