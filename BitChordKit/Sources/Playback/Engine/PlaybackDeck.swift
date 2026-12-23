@@ -604,11 +604,11 @@ final class PlaybackDeck: TransitionDeck {
     /// so a tick that comes late still lands before the end.
     static let holdMargin: TimeInterval = 1.5
     /// Audio in hand before it plays on: Android's `RESUME_PLAYBACK_MS`.
-    static let resumeAhead: TimeInterval = 2
+    static let resumeAhead: TimeInterval = 1.25
 
     /// How much is fetched before a held copy is opened again: more than a segment, so the next open
     /// has a whole fragment past the playhead, and few enough stops on a link that can't keep up.
-    static let fetchAhead: TimeInterval = 10
+    static let fetchAhead: TimeInterval = 6
     /// How long a hold waits on a link that brings nothing before it counts as a failure.
     static let stallLimit: Duration = .seconds(90)
 
