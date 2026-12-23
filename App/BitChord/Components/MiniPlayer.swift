@@ -173,7 +173,7 @@ struct MiniPlayer: View {
             player.next()
         } label: {
             Image(systemName: AppSymbol.next)
-                .flipsForRightToLeftLayoutDirection(true)
+                .flipsForRightToLeftLayoutDirection(false)
                 .font(.system(size: 20, weight: .semibold))
                 .frame(width: 38, height: 38)
                 .contentShape(Rectangle())
