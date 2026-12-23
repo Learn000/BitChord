@@ -16,20 +16,20 @@
 public final class SpatialAudioProcessor: FloatAudioProcessor, @unchecked Sendable {
 
     /// How much wider the stereo image gets. 1.0 = untouched. The audio
-    /// pipeline readout shows it as "250%".
-    public static let widthGain: Float = 2.5
+    /// pipeline readout shows it as "160%".
+    public static let widthGain: Float = 1.6
 
     /// Make-up attenuation after widening, so the wider side energy doesn't clip.
-    public static let outputGain: Float = 0.82
+    public static let outputGain: Float = 0.9
 
     /// How much of the delayed, low-passed opposite channel gets mixed back in.
-    public static let crossfeedGain: Float = 0.2
+    public static let crossfeedGain: Float = 0.12
 
     /// One-pole low-pass factor on the cross-fed signal — dulls it, like a far ear would.
     public static let lowpassCoefficient: Float = 0.3
 
     /// Cross-feed delay.
-    public static let delayMilliseconds = 15
+    public static let delayMilliseconds = 8
 
     private struct RenderState {
         var sampleRate: Double = 0
