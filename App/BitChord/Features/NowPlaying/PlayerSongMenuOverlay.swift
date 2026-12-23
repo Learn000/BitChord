@@ -492,7 +492,11 @@ private struct PlayerSongMenuOverlay: View {
         }
         FrostedMenuRow(symbol: "ladybug", label: L10n.copyLog, identifier: "songActions.copyLog") {
             SongMenuActions.copyLog(song: song, player: player)
-            onRequestDismiss(false, nil)
+                onRequestDismiss(false, nil)
+            }
+            FrostedMenuRow(symbol: "dot.radiowaves.left.and.right", label: "שמע מרחבי", value: player.settings.spatialAudio ? "✓" : nil, identifier: "songActions.spatialAudio") {
+                player.settings.spatialAudio.toggle()
+                onRequestDismiss(false, nil)
         }
     }
 
