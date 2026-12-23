@@ -507,7 +507,7 @@ final class AppModel {
         player = PlayerController(engine: engine, queue: queue, settings: settings, sources: sources, likeState: likeState, processors: processors)
         sources.isPlaying = { [weak player = self.player] videoId in player?.currentSong?.videoId == videoId }
         // A couple of seconds of sound: the track playing has its start before anything ahead is looked up.
-        sources.isSounding = { [weak player = self.player] in player.map { $0.isPlaying && $0.position >= 2 } ?? true }
+        sources.isSounding = { [weak player = self.player] in player.map { $0.isPlaying && $0.position >= 12 } ?? true }
         // Off: JioSaavn, quick enough to ask for the next track before it plays.
         let quickSources = sourceResolver
         sources.quickCopy = { song, request in try await quickSources.prefetchSubstitute(TrackMatcher.targetOf(song), request: request) }
