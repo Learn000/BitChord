@@ -92,7 +92,7 @@ public final class AudioStreamCache: Sendable {
             minimumFreeBytes: Int64 = 1_024 * 1_024 * 1_024,
             headBytes: Int64 = 4 * 1_024 * 1_024,
             headBudgetBytes: Int64 = 96 * 1_024 * 1_024,
-            prefetchDelay: Duration = .seconds(2),
+            prefetchDelay: Duration = .seconds(10),
             retryDelay: Duration = .seconds(5),
             queueWarmUpStagger: Duration = .milliseconds(500),
             networkRetryDelays: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2)],
