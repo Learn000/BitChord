@@ -542,10 +542,11 @@ final class TopPicksModel {
         guard let mood = pick.mood else { return [] }
         func searchFallback() async -> [Song] {
             var seenQueries = Set<String>()
+            let moodName = mood.rawValue.lowercased().replacingOccurrences(of: "_", with: " ")
             let hintSuffix: String = pick.hints.first.map { " " + $0 } ?? ""
-            let baseQueries: [String] = [mood.displayName + hintSuffix, mood.displayName]
+            let baseQueries: [String] = [moodName + hintSuffix, moodName]
             let shelfQueries: [String] = mood.shelfWords.prefix(2).map { $0 + " music" }
-            let hintQueries: [String] = pick.hints.prefix(2).map { $0 + " " + mood.displayName }
+            let hintQueries: [String] = pick.hints.prefix(2).map { $0 + " " + moodName }
             let allQueries: [String] = baseQueries + shelfQueries + hintQueries
             let queries: [String] = allQueries.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && seenQueries.insert($0.lowercased()).inserted }
             for query in queries {
