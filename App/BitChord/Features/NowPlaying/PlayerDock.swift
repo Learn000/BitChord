@@ -726,6 +726,7 @@ private struct Docked: ViewModifier {
                 }
                 #endif
         }
+        .environment(\.layoutDirection, .leftToRight)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .onChange(of: open, initial: true) { dock.layoutDidChange() }
