@@ -102,10 +102,10 @@ struct MiniPlayer: View {
             .trailingEdgeFade(active: isInline)
             .offset(x: dragOffset * 0.35)
 
-            playPauseButton
             if !isInline {
                 nextButton
             }
+            playPauseButton
         }
         .padding(.leading, leadingPad)
         .padding(.trailing, trailingPad)
