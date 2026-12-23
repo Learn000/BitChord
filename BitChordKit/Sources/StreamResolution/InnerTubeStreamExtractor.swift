@@ -244,9 +244,9 @@ actor InnerTubeStreamExtractor {
     /// requests are running, a failure must never cancel a potentially playable answer.
     private func race(_ first: StreamClientProfile, _ backup: StreamClientProfile, videoId: String,
                       selection: StreamSelection, auth: StreamAuthSession?, probe: StreamURLProbe) async -> [String: Attempt] {
-        // Unstructured tasks, not a task group: a group waits for every child even after cancelAll(), so a loser stuck minting a PoToken or in a 10-second player request held the winner (and the song) for its whole duration. The loser here is cancelled and simply not awaited.         let (events, continuation) = AsyncStream<(String, Attempt)?>.makeStream()
+        // Unstructured tasks, not a task group: a group waits for every child even after cancelAll(), so a loser stuck minting a PoToken or in a 10-second player request held the winner (and the song) for its whole duration. The loser here is cancelled and simply not awaited.
             let (events, continuation) = AsyncStream<(String, Attempt)?>.makeStream(); var backupTask: Task<Void, Never>?; let firstTask = Task {
-                continuation.yield((first.id, await self.ask(first, videoId: videoId, selection: selection, auth: auth, probe: probe, racing: true))))
+                continuation.yield((first.id, await self.ask(first, videoId: videoId, selection: selection, auth: auth, probe: probe, racing: true)))
             }
             backupTask = Task {
                 // A nil result is the deadline. On early completion the loop has already exited.
@@ -261,7 +261,7 @@ actor InnerTubeStreamExtractor {
                     startedBackup = true
                     TrackLog.d("Streams", "Still waiting for \(first.id) (slow client), also asking \(backup.id)", about: videoId)
                     backupTask = Task {
-                        continuation.yield((backup.id, await self.ask(backup, videoId: videoId, selection: selection, auth: nil, probe: probe, racing: true))))
+                        continuation.yield((backup.id, await self.ask(backup, videoId: videoId, selection: selection, auth: nil, probe: probe, racing: true)))
                     }
                     continue
                 }
