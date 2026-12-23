@@ -7,9 +7,9 @@ import Theming
 import UIKit
 
 extension AppSettings {
-    /// Only music videos use widescreen artwork. Audio covers keep their original layout.
+    /// Thumbnails are always square: video tracks use the same square frame as audio covers.
     func thumbnailAspect(isVideo: Bool) -> CGFloat {
-        isVideo && !squareVideoThumbnails ? 16.0 / 9.0 : 1
+        1
     }
 }
 
