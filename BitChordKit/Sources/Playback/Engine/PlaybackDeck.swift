@@ -280,15 +280,15 @@ final class PlaybackDeck: TransitionDeck {
     /// the item asks for a 20-second forward buffer, so playback starts on the first bytes; what ends a
     /// wait is ``startIfBuffered()``, not AVPlayer's guess at the link.
     private func startPlayer() {
-        player.automaticallyWaitsToMinimizeStalling = false
+        player.automaticallyWaitsToMinimizeStalling = current?.asset.isStreamingPlaylist != true // the start is gated on startBuffer in hand below, not on first samples: starting on the first bytes is the first-second stall, and raising startBuffer gated nothing while playImmediately bypassed it
         current?.playerItem.preferredForwardBufferDuration = 20
-        player.playImmediately(atRate: player.defaultRate > 0 ? player.defaultRate : 1)
+        if current?.asset.isStreamingPlaylist == true { player.playImmediately(atRate: player.defaultRate > 0 ? player.defaultRate : 1) } else { player.play(); startIfBuffered() }
     }
 
     /// Audio in hand before a stream that is waiting on its bytes is started anyway, and after a
     /// stall: Android's `START_PLAYBACK_MS` and `RESUME_PLAYBACK_MS`. More after a stall, which says
     /// the link really is struggling and a second in hand only buys the next one.
-    static let startBuffer: TimeInterval = 1.75
+    static let startBuffer: TimeInterval = 1.0
     static let resumeBuffer: TimeInterval = 2
 
     /// Starts a deck that wants to play and is waiting for AVPlayer to judge its stream fast enough,
@@ -602,7 +602,7 @@ final class PlaybackDeck: TransitionDeck {
 
     /// How close to the end of what's loaded a copy still arriving is stopped. Three position ticks,
     /// so a tick that comes late still lands before the end.
-    static let holdMargin: TimeInterval = 1.5
+    static let holdMargin: TimeInterval = 0.75 // below startBuffer, so a gated start is not held again in its first second (that hold was the stall); still more than one position tick
     /// Audio in hand before it plays on: Android's `RESUME_PLAYBACK_MS`.
     static let resumeAhead: TimeInterval = 1.25
 
