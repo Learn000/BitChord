@@ -377,7 +377,10 @@ public actor StreamResolver {
             if let prior = stream.probeCheck {
                 check = prior
             } else {
+                let verifyStarted = Date()
+                streamLog.notice("timing verify-probe-start profile=\(stream.profileId, privacy: .public)")
                 check = await probe.check(stream.url, headers: stream.headers, videoId: stream.videoId)
+                streamLog.notice("timing verify-probe-done ms=\(Int(Date().timeIntervalSince(verifyStarted) * 1000), privacy: .public) profile=\(stream.profileId, privacy: .public)")
             }
             try Task.checkCancellation()
             checks.record(check, for: stream)
@@ -450,18 +453,26 @@ public actor StreamResolver {
         // the track (see `waitOut`).
         var warmingUp: ExtractedStream?
         var retriedWithFreshVisitor = false
-        for _ in 0..<(max(1, configuration.catalog.count) + 1) {
+        streamLog.notice("timing resolve-start")
+        for pass in 0..<(max(1, configuration.catalog.count) + 1) {
+            streamLog.notice("timing resolve-pass pass=\(pass, privacy: .public) skip=\(skip.count, privacy: .public) probe=\(pass > 0, privacy: .public)")
             try Task.checkCancellation()
             switch await extractor.extract(
                 videoId: videoId,
                 selection: selection,
                 skip: skip,
                 preferAuthenticated: configuration.preferAuthenticatedClients(),
-                probe: probe, signedInDenied: checks.signedInDenied, pending: &pending
+                probe: pass > 0 ? probe : nil, signedInDenied: checks.signedInDenied, pending: &pending
             ) {
             case .found(let found):
                 sawStream = true
-                let verdict = try await verify(found, recording: &checks)
+                streamLog.notice("timing resolve-found pass=\(pass, privacy: .public) profile=\(found.profileId, privacy: .public) verify=\(pass > 0, privacy: .public)")
+                let verdict: StreamURLProbe.Verdict
+                if pass == 0 {
+                    verdict = .ok
+                } else {
+                    verdict = try await verify(found, recording: &checks)
+                }
                 // The embedded player's URLs answer 403 for the first few seconds after they are
                 // minted, then serve the whole file (measured 2026-09-26: 403 at +2 s and +4 s, 206
                 // from +6 s). Rather than sleep through that on the play path, the walk asks the
@@ -480,7 +491,7 @@ public actor StreamResolver {
                 let ms = Int(now().timeIntervalSince(started) * 1000)
                 if verdict == .ok {
                     await extractor.noteProbe(profileId: found.profileId, ok: true)
-                    streamLog.debug("resolved \(videoId, privacy: .public) via \(found.profileId, privacy: .public) itag \(found.itag) @ \(found.kbps)kbps in \(ms)ms")
+                    streamLog.notice("timing resolved \(videoId, privacy: .public) via \(found.profileId, privacy: .public) itag \(found.itag) @ \(found.kbps)kbps in \(ms)ms")
                     TrackLog.d(Self.logCategory, "YouTube: \(found.profileId) itag \(found.itag) @ \(found.kbps) kbps, probed, in \(ms)ms", about: videoId)
                     return found.resolved
                 }
@@ -529,7 +540,7 @@ public actor StreamResolver {
             }
             await extractor.noteProbe(profileId: found.profileId, ok: true)
             let ms = Int(now().timeIntervalSince(started) * 1000)
-            streamLog.debug("resolved \(videoId, privacy: .public) via \(found.profileId, privacy: .public) after its warm-up, in \(ms)ms")
+            streamLog.notice("timing resolved \(videoId, privacy: .public) via \(found.profileId, privacy: .public) after its warm-up, in \(ms)ms")
             TrackLog.d(Self.logCategory, "YouTube: \(found.profileId) itag \(found.itag) @ \(found.kbps) kbps, probed, in \(ms)ms", about: videoId)
             return found.resolved
         }
