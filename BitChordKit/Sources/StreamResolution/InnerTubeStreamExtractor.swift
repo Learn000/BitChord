@@ -103,7 +103,10 @@ actor InnerTubeStreamExtractor {
 
     func extract(videoId: String, selection: StreamSelection, skip: Set<String>, preferAuthenticated: Bool,
                  probe: StreamURLProbe?, signedInDenied: Bool, pending: inout Pending) async -> ExtractionOutcome {
-        let authSession = await auth?.streamAuthSession()
+        let extractStarted = Date()
+        streamLog.notice("timing extract start probe=\(probe != nil, privacy: .public) skip=\(skip.count, privacy: .public) preferAuth=\(preferAuthenticated, privacy: .public)")
+        let authSession: StreamAuthSession? = probe != nil ? await auth?.streamAuthSession() : nil
+        streamLog.notice("timing authSession ms=\(Int(Date().timeIntervalSince(extractStarted) * 1000), privacy: .public) signedIn=\(authSession != nil, privacy: .public)")
         let ruledOut = excludedClients(for: videoId).union(skip)
         var permanent: [PermanentReason] = []
         var accountAgeGate = false
@@ -120,16 +123,18 @@ actor InnerTubeStreamExtractor {
             // Everything benched: better to ask a benched client than nobody.
             queue = catalog.filter { !ruledOut.contains($0.id) }
         }
-        if preferAuthenticated, authSession != nil {
+        streamLog.notice("timing queue ms=\(Int(Date().timeIntervalSince(extractStarted) * 1000), privacy: .public) first=\(queue.first?.id ?? "none", privacy: .public) sendsAuth=\(queue.first?.sendsAuth ?? false, privacy: .public) usesPoToken=\(queue.first?.usesPoToken ?? false, privacy: .public)")
+        if probe != nil, preferAuthenticated, authSession != nil {
             queue = queue.filter { $0.sendsAuth } + queue.filter { !$0.sendsAuth }
-        } else if authSession != nil, skip.isEmpty, now() >= musicPriorityPausedUntil,
+        } else if probe != nil, authSession != nil, skip.isEmpty, now() >= musicPriorityPausedUntil,
                   let music = queue.firstIndex(where: { $0.id == StreamClientProfile.webRemix.id && $0.sendsAuth }) {
             // Like Android, give the active Music account the first chance even without Premium.
             // Moving only an eligible entry preserves the cooldown and per-track exclusions.
             let profile = queue.remove(at: music)
             queue.insert(profile, at: 0)
         }
-        // Race only the first lookup. Premium requests keep their account/quality priority.
+        streamLog.notice("timing walk-order ms=\(Int(Date().timeIntervalSince(extractStarted) * 1000), privacy: .public) first=\(queue.first?.id ?? "none", privacy: .public) sendsAuth=\(queue.first?.sendsAuth ?? false, privacy: .public) usesPoToken=\(queue.first?.usesPoToken ?? false, privacy: .public) probe=\(probe != nil, privacy: .public)")
+        // Race only a probed retry lookup; first play walks the fastest client only, no race wait.
         if skip.isEmpty, !preferAuthenticated, let probe, let first = queue.first,
            !first.usesPlayerScript || cipher != nil {
             let fallbackID = first.id == StreamClientProfile.visionOS.id
@@ -158,7 +163,9 @@ actor InnerTubeStreamExtractor {
             if let prior = pending.answers.removeValue(forKey: profile.id) {
                 attempt = prior
             } else {
+                streamLog.notice("timing attempt-start ms=\(Int(Date().timeIntervalSince(extractStarted) * 1000), privacy: .public) client=\(profile.id, privacy: .public) sendsAuth=\(profile.sendsAuth, privacy: .public) usesPoToken=\(profile.usesPoToken, privacy: .public) probe=\(probe != nil, privacy: .public)")
                 attempt = await ask(profile, videoId: videoId, selection: selection, auth: authSession, probe: probe)
+                streamLog.notice("timing attempt-done ms=\(Int(Date().timeIntervalSince(extractStarted) * 1000), privacy: .public) client=\(profile.id, privacy: .public)")
             }
             if Task.isCancelled { break }
             let response: PlayerResponse
@@ -276,7 +283,10 @@ actor InnerTubeStreamExtractor {
                      auth: StreamAuthSession?, probe: StreamURLProbe?, racing: Bool = false) async -> Attempt {
         do {
             try Task.checkCancellation()
+            let askStarted = Date()
+            streamLog.notice("timing ask-start client=\(profile.id, privacy: .public) usesPoToken=\(profile.usesPoToken, privacy: .public) probe=\(probe != nil, privacy: .public) racing=\(racing, privacy: .public)")
             let response = try await requestPlayer(profile, videoId: videoId, auth: auth)
+            streamLog.notice("timing player-response ms=\(Int(Date().timeIntervalSince(askStarted) * 1000), privacy: .public) client=\(profile.id, privacy: .public)")
             var answer = Attempt(response: .success(response))
             if PlayabilityVerdict.classify(response.playabilityStatus) == .playable {
                 answer.stream = await candidate(response, profile: profile, videoId: videoId, selection: selection,
@@ -313,7 +323,10 @@ actor InnerTubeStreamExtractor {
                 var stream = try await makeStream(format, response: response, profile: profile, videoId: videoId)
                 stream.usedAccount = usedAccount
                 if let probe, racing || (candidates.count > 1 && format.itag == preferred.itag) {
+                    let probeStarted = Date()
+                    streamLog.notice("timing probe-start client=\(profile.id, privacy: .public)")
                     stream.probeCheck = await probe.check(stream.url, headers: stream.headers, videoId: videoId)
+                    streamLog.notice("timing probe-done ms=\(Int(Date().timeIntervalSince(probeStarted) * 1000), privacy: .public) client=\(profile.id, privacy: .public)")
                     if stream.probeCheck?.verdict == .refused, candidates.count > 1, format.itag == preferred.itag {
                         TrackLog.d("Streams", "Preferred audio format refused, trying alternate encoding", about: videoId)
                         refused = stream
@@ -590,7 +603,11 @@ actor InnerTubeStreamExtractor {
     ) async -> StreamPoToken? {
         guard profile.usesPoToken, let poTokens, let visitorData else { return nil }
         do {
-            return try await poTokens.poToken(videoId: videoId, visitorData: visitorData)
+            let mintStarted = Date()
+            streamLog.notice("timing po-mint-start client=\(profile.id, privacy: .public)")
+            let minted = try await poTokens.poToken(videoId: videoId, visitorData: visitorData)
+            streamLog.notice("timing po-mint-done ms=\(Int(Date().timeIntervalSince(mintStarted) * 1000), privacy: .public) client=\(profile.id, privacy: .public) minted=\(minted != nil, privacy: .public)")
+            return minted
         } catch {
             // Walking on without a token beats blocking the whole play path on one.
             streamLog.warning("no PoToken for \(profile.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
