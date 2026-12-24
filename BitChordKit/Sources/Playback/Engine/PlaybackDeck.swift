@@ -166,6 +166,8 @@ enum DeckEvent {
 /// and the queued copy here is dropped as the fade starts.
 @MainActor
 final class PlaybackDeck: TransitionDeck {
+    private var timingSetAt: Date?
+    private var timingLoggedFirstSample = false
     let id: PlaybackDeckID
     let player: AVQueuePlayer
     let binding: DeckProcessorBinding
@@ -268,6 +270,9 @@ final class PlaybackDeck: TransitionDeck {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.seekFinished(entry) } }
             }
         }
+        timingSetAt = Date()
+        timingLoggedFirstSample = false
+        PlaybackLog.debug("timing asset-setCurrent wantsToPlay=\(wantsToPlay)")
         player.insert(entry.playerItem, after: nil)
         applyVolume()
         updateActionAtItemEnd()
@@ -281,14 +286,15 @@ final class PlaybackDeck: TransitionDeck {
     /// wait is ``startIfBuffered()``, not AVPlayer's guess at the link.
     private func startPlayer() {
         player.automaticallyWaitsToMinimizeStalling = false // the start is gated on startBuffer in hand below, not on first samples: starting on the first bytes is the first-second stall, and raising startBuffer gated nothing while playImmediately bypassed it
-        current?.playerItem.preferredForwardBufferDuration = 20
+        current?.playerItem.preferredForwardBufferDuration = 5
+        PlaybackLog.debug("timing playImmediately msSinceAsset=\(timingSetAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1)")
         player.playImmediately(atRate: player.defaultRate > 0 ? player.defaultRate : 1)
     }
 
     /// Audio in hand before a stream that is waiting on its bytes is started anyway, and after a
     /// stall: Android's `START_PLAYBACK_MS` and `RESUME_PLAYBACK_MS`. More after a stall, which says
     /// the link really is struggling and a second in hand only buys the next one.
-    static let startBuffer: TimeInterval = 0.25
+    static let startBuffer: TimeInterval = 0
     static let resumeBuffer: TimeInterval = 1.0
 
     /// Starts a deck that wants to play and is waiting for AVPlayer to judge its stream fast enough,
@@ -335,6 +341,10 @@ final class PlaybackDeck: TransitionDeck {
     /// on an empty buffer from one waiting on readiness or on a copy that won't render.
     func bufferReport(_ entry: DeckEntry) -> String {
         let item = entry.playerItem
+        if !timingLoggedFirstSample, !item.loadedTimeRanges.isEmpty {
+            timingLoggedFirstSample = true
+            PlaybackLog.debug("timing first-buffered msSinceAsset=\(timingSetAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1) status=\(String(describing: item.status)) timeControl=\(String(describing: player.timeControlStatus))")
+        }
         let status = switch item.status {
         case .readyToPlay: "ready"
         case .failed: "failed"
@@ -707,6 +717,10 @@ final class PlaybackDeck: TransitionDeck {
     var isReadyToPlay: Bool {
         guard let entry = current, pendingSeek == nil, failure == nil else { return false }
         let item = entry.playerItem
+        if !timingLoggedFirstSample, !item.loadedTimeRanges.isEmpty {
+            timingLoggedFirstSample = true
+            PlaybackLog.debug("timing first-buffered msSinceAsset=\(timingSetAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1) status=\(String(describing: item.status)) timeControl=\(String(describing: player.timeControlStatus))")
+        }
         guard item.status == .readyToPlay, item.isPlaybackLikelyToKeepUp || item.isPlaybackBufferFull else { return false }
         return !wantsPreroll || prerolled
     }
