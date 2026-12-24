@@ -30,9 +30,9 @@ actor AudioCacheReadAhead {
     /// skips lands on a track whose URL is already minted. Still one at a time, staggered, so the
     /// warm-ups never run concurrently (see above).
     static let queueLookahead = 1
-    /// URL warm-ups are a few small round trips, so they start almost at once; the next track's
-    /// bytes wait out ``AudioStreamCache/Configuration/prefetchDelay``.
-    static let warmUpDelay: Duration = .milliseconds(500)
+    /// URL warm-ups wait out the opening seconds (see below); the next track's bytes wait
+    /// out ``AudioStreamCache/Configuration/prefetchDelay``.
+    static let warmUpDelay: Duration = .seconds(3) // not in the first seconds: warm-up resolves landing at ~1s are part of the first-second stall
     /// How long a finished warm-up stands. The URL it minted sits in the resolver's own cache for
     /// about as long (an add-on's stream is held five minutes), so asking again inside this time
     /// would run a whole race to learn nothing — and a pause, which clears the plan, then a play

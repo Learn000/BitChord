@@ -202,6 +202,9 @@ final class PlaybackDeck: TransitionDeck {
     /// (see ``holdForBytes()``). The listener still wants it playing, so it shows as buffering.
     private(set) var isHeldForBytes = false
     private var holdTask: Task<Void, Never>?
+    /// Waiting for ``startBuffer`` to be in hand before the first sound (see ``startPlayer()``);
+    /// its fallback starts the deck anyway so a trickling stream never hangs on the gate.
+    private var startGateTask: Task<Void, Never>?
     private var playerObservations: [NSKeyValueObservation] = []
     private var itemObservations: [ObjectIdentifier: [NSKeyValueObservation]] = [:]
     private var itemNotifications: [ObjectIdentifier: [NSObjectProtocol]] = [:]
@@ -279,14 +282,41 @@ final class PlaybackDeck: TransitionDeck {
         if wantsToPlay { startPlayer() }
     }
 
-    /// Starts the player on what it has: a track sounds as soon as its first samples decode, not
-    /// once AVPlayer judges the buffer "likely to keep up", which on a fresh stream costs a second
-    /// or more of silence after the bytes are already in. Waiting to minimise stalls is off and
-    /// the item asks for a 20-second forward buffer, so playback starts on the first bytes; what ends a
-    /// wait is ``startIfBuffered()``, not AVPlayer's guess at the link.
-    private func startPlayer() {
-        player.automaticallyWaitsToMinimizeStalling = false // the start is gated on startBuffer in hand below, not on first samples: starting on the first bytes is the first-second stall, and raising startBuffer gated nothing while playImmediately bypassed it
-        current?.playerItem.preferredForwardBufferDuration = 5
+    /// Starts the player once ``startBuffer`` is in hand: not on the first samples (the
+    /// first-second stall), and not once AVPlayer judges the buffer "likely to keep up",
+    /// which on a fresh stream costs a second or more of silence after the bytes are in.
+    /// Waiting to minimise stalls is off, the item asks for a 20-second forward buffer, and
+    /// what ends a wait is ``startIfBuffered()``, not AVPlayer's guess at the link.
+    private func startPlayer(force: Bool = false) {
+        player.automaticallyWaitsToMinimizeStalling = false
+        current?.playerItem.preferredForwardBufferDuration = 20
+        // Gate the first sound on startBuffer in hand, not on the first samples: starting on
+        // the first bytes is the first-second stall (heard even on whole-on-disk tracks, where
+        // first audio landed in ~150ms but the clock only moved ~350ms after "playing").
+        // loadedTimeRanges releases the gate via startIfBuffered; the fallback below starts
+        // anyway after startGateFallback, so a slow stream is delayed by at most that.
+        if !force, let entry = current, !entry.asset.isStreamingPlaylist, pendingSeek == nil,
+           player.currentItem === entry.playerItem {
+            let required = rebuffering ? Self.resumeBuffer : Self.startBuffer
+            let nearEnd = entry.duration.map { position + required >= $0 } ?? false
+            if !nearEnd, loadedAhead(of: entry) < required {
+                if startGateTask == nil {
+                    PlaybackLog.debug("timing start-gate waiting for \(required)s buffered, has \(String(format: "%.2f", loadedAhead(of: entry)))s", about: entry.item.trackID)
+                    startGateTask = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(Self.startGateFallback))
+                        guard !Task.isCancelled, let self else { return }
+                        self.startGateTask = nil
+                        guard self.wantsToPlay, self.current === entry,
+                              self.failure == nil, !self.isHeldForBytes else { return }
+                        PlaybackLog.debug("timing start-gate fallback, starting on what is in hand", about: entry.item.trackID)
+                        self.startPlayer(force: true)
+                    }
+                }
+                return
+            }
+        }
+        startGateTask?.cancel()
+        startGateTask = nil
         PlaybackLog.debug("timing playImmediately msSinceAsset=\(timingSetAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1)")
         player.playImmediately(atRate: player.defaultRate > 0 ? player.defaultRate : 1)
     }
@@ -294,8 +324,10 @@ final class PlaybackDeck: TransitionDeck {
     /// Audio in hand before a stream that is waiting on its bytes is started anyway, and after a
     /// stall: Android's `START_PLAYBACK_MS` and `RESUME_PLAYBACK_MS`. More after a stall, which says
     /// the link really is struggling and a second in hand only buys the next one.
-    static let startBuffer: TimeInterval = 0
+    static let startBuffer: TimeInterval = 0.75
     static let resumeBuffer: TimeInterval = 1.0
+    /// Longest the start gate holds a deck whose buffer never fills (a trickling stream).
+    static let startGateFallback: TimeInterval = 1.5
 
     /// Starts a deck that wants to play and is waiting for AVPlayer to judge its stream fast enough,
     /// once ``startBuffer`` (``resumeBuffer`` after a stall) is buffered at the playhead.
@@ -311,8 +343,11 @@ final class PlaybackDeck: TransitionDeck {
     private func startIfBuffered() {
         guard wantsToPlay, let entry = current, pendingSeek == nil, failure == nil, !entry.asset.isStreamingPlaylist,
               player.currentItem === entry.playerItem, entry.playerItem.status == .readyToPlay,
-              player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
-              player.reasonForWaitingToPlay == .toMinimizeStalls || player.reasonForWaitingToPlay == .evaluatingBufferingRate
+              player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                || (player.timeControlStatus == .paused && startGateTask != nil),
+              player.timeControlStatus == .paused
+                || player.reasonForWaitingToPlay == .toMinimizeStalls
+                || player.reasonForWaitingToPlay == .evaluatingBufferingRate
         else { return }
         let now = entry.playerItem.currentTime()
         guard let end = Self.bufferedEnd(in: entry.playerItem.loadedTimeRanges.map(\.timeRangeValue), at: now) else {
@@ -323,8 +358,12 @@ final class PlaybackDeck: TransitionDeck {
             return
         }
         let ahead = end - (now.isNumeric ? now.seconds : 0)
-        guard ahead >= (rebuffering ? Self.resumeBuffer : Self.startBuffer), end > (startedOnBufferEnd ?? -1) else { return }
+        let required = rebuffering ? Self.resumeBuffer : Self.startBuffer
+        let nearEnd = entry.duration.map { (now.isNumeric ? now.seconds : 0) + required >= $0 } ?? false
+        guard ahead >= required || nearEnd, end > (startedOnBufferEnd ?? -1) else { return }
         startedOnBufferEnd = end
+        startGateTask?.cancel()
+        startGateTask = nil
         PlaybackLog.debug("\(entry.item.id): starting on \(String(format: "%.1f", ahead))s buffered rather than waiting "
             + "for the stream to look fast enough" + (rebuffering ? " (after a stall)" : ""), about: entry.item.trackID)
         player.playImmediately(atRate: player.rate > 0 ? player.rate : (player.defaultRate > 0 ? player.defaultRate : 1))
@@ -332,6 +371,8 @@ final class PlaybackDeck: TransitionDeck {
 
     /// A new entry, or a seek: nothing about the last one's stalls and starts carries over.
     private func forgetBuffering() {
+        startGateTask?.cancel()
+        startGateTask = nil
         rebuffering = false
         startedOnBufferEnd = nil
         reportedNothingBuffered = false
@@ -431,6 +472,8 @@ final class PlaybackDeck: TransitionDeck {
 
     /// Empties the deck.
     func clear() {
+        startGateTask?.cancel()
+        startGateTask = nil
         detachAll()
         current = nil
         hasEnded = false
@@ -570,6 +613,8 @@ final class PlaybackDeck: TransitionDeck {
 
     func pause() {
         wantsToPlay = false
+        startGateTask?.cancel()
+        startGateTask = nil
         stopHolding()
         player.pause()
     }
@@ -603,7 +648,7 @@ final class PlaybackDeck: TransitionDeck {
         attemptPreroll()
         startIfBuffered()
         resumeIfBytesArrived()
-        if wantsToPlay, !isHeldForBytes, failure == nil, player.timeControlStatus == .paused {
+        if wantsToPlay, !isHeldForBytes, failure == nil, player.timeControlStatus != .playing {
             startPlayer()
         }
     }
@@ -612,7 +657,7 @@ final class PlaybackDeck: TransitionDeck {
 
     /// How close to the end of what's loaded a copy still arriving is stopped. Three position ticks,
     /// so a tick that comes late still lands before the end.
-    static let holdMargin: TimeInterval = 0.75 // below startBuffer, so a gated start is not held again in its first second (that hold was the stall); still more than one position tick
+    static let holdMargin: TimeInterval = 0.75 // at startBuffer, so a gated start is not held again in its first second (that hold was the stall); still more than one position tick
     /// Audio in hand before it plays on: Android's `RESUME_PLAYBACK_MS`.
     static let resumeAhead: TimeInterval = 1.25
 
@@ -665,7 +710,7 @@ final class PlaybackDeck: TransitionDeck {
         entry.holdsForBytes = false
         guard entry === current, isHeldForBytes else { return }
         stopHolding()
-        startPlayer()
+        startPlayer(force: true)
     }
 
     private func holdIfRunningOut() {
@@ -711,7 +756,7 @@ final class PlaybackDeck: TransitionDeck {
 
     var isPlaying: Bool { player.timeControlStatus == .playing }
 
-    var isWaiting: Bool { isHeldForBytes || player.timeControlStatus == .waitingToPlayAtSpecifiedRate }
+    var isWaiting: Bool { isHeldForBytes || startGateTask != nil || player.timeControlStatus == .waitingToPlayAtSpecifiedRate }
 
     /// Loaded and buffered enough at its position to start at once — what arming waits for.
     var isReadyToPlay: Bool {
@@ -722,6 +767,10 @@ final class PlaybackDeck: TransitionDeck {
             PlaybackLog.debug("timing first-buffered msSinceAsset=\(timingSetAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1) status=\(String(describing: item.status)) timeControl=\(String(describing: player.timeControlStatus))")
         }
         guard item.status == .readyToPlay, item.isPlaybackLikelyToKeepUp || item.isPlaybackBufferFull else { return false }
+        // Arming waits for the start gate's buffer too, or a crossfade's incoming deck is
+        // held at the gate while the fade's position-driven progress freezes.
+        let nearEnd = entry.duration.map { position + Self.startBuffer >= $0 } ?? false
+        guard entry.asset.isStreamingPlaylist || nearEnd || loadedAhead(of: entry) >= Self.startBuffer else { return false }
         return !wantsPreroll || prerolled
     }
 
@@ -760,6 +809,7 @@ final class PlaybackDeck: TransitionDeck {
     }
 
     private func watch(_ entry: DeckEntry) {
+        entry.playerItem.preferredForwardBufferDuration = 20
         let key = ObjectIdentifier(entry.playerItem)
         itemObservations[key] = [
             entry.playerItem.observe(\.status, options: [.new]) { [weak self, weak entry] _, _ in
@@ -831,6 +881,7 @@ final class PlaybackDeck: TransitionDeck {
 
     private func failed(_ entry: DeckEntry, _ error: Error) {
         guard entry === current || entry === queued else { return }
+        if entry === current { startGateTask?.cancel(); startGateTask = nil }
         entry.hasFailed = true
         if entry === current { failure = error }
         onEvent?(self, .itemFailed(entry, error))

@@ -75,7 +75,11 @@ final class AutomixTransitionPlanner: TransitionPlanning {
         }
         let analyzer = self.analyzer
         let incomingDuration = context.incomingDuration ?? Self.catalogueSeconds(incoming)
-        if !isStopped() {
+        // Not in the first seconds: analysis requests (and the head fetches behind them)
+        // landing at ~1.3s are part of the first-second stall, even on cached tracks.
+        // A short track, or one already near its end, still asks at once.
+        let openingSeconds: TimeInterval = 3
+        if !isStopped(), context.position >= openingSeconds || context.duration - context.position < 20 {
             // Every tick: a no-op once analysed or in flight, and how a track that finishes
             // caching mid-song gets picked up.
             analyzer.request(trackId: outgoing.videoId, uri: Self.analysisURI(for: outgoing), durationSeconds: context.duration)
