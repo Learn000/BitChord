@@ -93,7 +93,8 @@ extension AudioPlayerEngine {
         async let loadedPrecise = try? await asset.load(.providesPreciseDurationAndTiming)
         var track = try await loadedTracks.first
         guard track != nil || asset.isStreamingPlaylist else { throw PlaybackSourceError.noAudioTrack }
-        var isPrecise = asset.isStreamingPlaylist || (await loadedPrecise) == true
+        let loadedPreciseValue = await loadedPrecise
+        var isPrecise = asset.isStreamingPlaylist || loadedPreciseValue == true
         if preciselyTimed, !isPrecise {
             asset = AudioStreamCache.preciselyTimed(asset)
             track = try await asset.loadTracks(withMediaType: .audio).first
