@@ -95,6 +95,9 @@ public final class PlaybackQueueController {
     @ObservationIgnored private var autoplayLoading = false
     /// The track AutoPlay last loaded for, so the several callbacks one edit causes load once.
     @ObservationIgnored private var autoplaySeed: String?
+    /// Queue entry of the playlist's last track while its radio is being
+    /// prefetched; lets that fetch survive advancing within the playlist.
+    @ObservationIgnored private var playlistRadioSeedEntryId: String?
     /// What AutoPlay had queued when repeat-all was switched on, and the track it followed.
     ///
     /// Repeat-all loops the queue as it stands, so AutoPlay's endless supply of new tracks comes out
@@ -914,7 +917,7 @@ public final class PlaybackQueueController {
         // A different track is a fresh start for AutoPlay: it tops the queue back up to its ten
         // suggestions on every transition, so a freshly played suggestion is replaced by a new one
         // appended after those still waiting, instead of everything arriving at once at the end.
-        cancelAutoplayLoad()
+        if !playlistRadioPrefetchSurvives() { cancelAutoplayLoad() }
         loadAutoplayForCurrentTrack()
         timelineDidChange()
         savePlaybackState()
@@ -1001,23 +1004,68 @@ public final class PlaybackQueueController {
 
     /// Tops the queue back up to ``AutoplayLoader/maxQueuedAutoplay`` suggestions ahead of the
     /// playing track.
+    private func isPlaylistContext(_ song: Song) -> Bool {
+        !song.fromAutoplay && song.playbackSourceType == .browse && song.playbackSourceId?.hasPrefix("VL") == true
+    }
+
+    /// Playlist radio seed: a YouTube Music playlist plays as a `.browse`
+    /// context whose id is `VL...` (albums are `MPRE...`). There is no
+    /// playlist-id radio endpoint in the loader, so the radio is seeded
+    /// from the playlist's last track in play order (shuffle included).
+    /// Returning nil while more than two playlist tracks remain defers
+    /// the fetch until the third-last track, so it is prefetched well
+    /// before the last track ends instead of being seeded from the
+    /// first track and sitting stale behind the whole playlist.
+    private func playlistRadioSeed(for current: Song) -> Song? {
+        guard isPlaylistContext(current) else { return nil }
+        let upcomingContext = state.upcoming.filter { song in !song.fromAutoplay }
+        guard upcomingContext.count <= 2 else { return nil }
+        return upcomingContext.last ?? current
+    }
+
     private func loadAutoplayForCurrentTrack() {
         guard autoplayLoader != nil, autoplayWanted() else { return }
         guard let current = state.currentSong else { return }
         if settings.dontRepeatSuggestions { sessionSongHistory.append(current) }
         let queued = state.upcoming.filter(\.fromAutoplay).count
         let needed = AutoplayLoader.maxQueuedAutoplay - queued
-        guard needed > 0, autoplaySeed != current.videoId else { return }
-        autoplaySeed = current.videoId
+        // A playlist defers its radio until the prefetch window near its
+        // end and seeds it from its last track; every other context
+        // seeds AutoPlay from the current track as before. The infinity
+        // toggle and repeat mode are already honoured by autoplayWanted.
+        let seedSong: Song
+        if isPlaylistContext(current) {
+            guard let radioSeed = playlistRadioSeed(for: current) else { return }
+            seedSong = radioSeed
+        } else {
+            seedSong = current
+        }
+        guard needed > 0, autoplaySeed != seedSong.videoId else { return }
+        autoplaySeed = seedSong.videoId
+        playlistRadioSeedEntryId = isPlaylistContext(current) ? seedSong.queueEntryId : nil
         autoplayGeneration += 1
         let generation = autoplayGeneration
         autoplayLoading = true
         autoplayTask = Task { [weak self] in
-            await self?.runAutoplayLoad(for: current, needed: needed, generation: generation)
+            await self?.runAutoplayLoad(for: current, seedSong: seedSong, needed: needed, generation: generation)
         }
     }
 
-    private func runAutoplayLoad(for current: Song, needed: Int, generation: Int) async {
+    /// Whether the in-flight playlist-radio prefetch still belongs to the
+    /// playing playlist: its seed track is still at or after the playing
+    /// entry. Advancing within the playlist must not cancel it, or the
+    /// fetch would restart on every track and could miss the end.
+    private func playlistRadioPrefetchSurvives() -> Bool {
+        guard let entryId = playlistRadioSeedEntryId, let now = state.currentSong, isPlaylistContext(now) else { return false }
+        return state.songs.dropFirst(state.currentIndex).contains { song in song.queueEntryId == entryId }
+    }
+
+    private func autoplayLoadStillValid(for current: Song) -> Bool {
+        if state.currentSong?.videoId == current.videoId { return true }
+        return state.currentSong?.playbackSourceId == current.playbackSourceId && playlistRadioPrefetchSurvives()
+    }
+
+    private func runAutoplayLoad(for current: Song, seedSong: Song, needed: Int, generation: Int) async {
         defer {
             if autoplayGeneration == generation { autoplayLoading = false }
         }
@@ -1025,15 +1073,15 @@ public final class PlaybackQueueController {
         var remaining = needed
         var emptyRefreshesRemaining = AutoplayPolicy.maxEmptyRefreshes
         while !Task.isCancelled {
-            guard autoplayWanted(), state.currentSong?.videoId == current.videoId else { return }
+            guard autoplayWanted(), autoplayLoadStillValid(for: current) else { return }
             let existing = settings.dontRepeatSuggestions ? state.songs + sessionSongHistory : state.songs
             var resolved: [Song] = []
             do {
-                resolved = try await autoplayLoader.loadTracks(existing: existing, seedSong: current, limit: remaining)
+                resolved = try await autoplayLoader.loadTracks(existing: existing, seedSong: seedSong, limit: remaining)
             } catch {
                 TrackLog.w("PlaybackQueue", "autoplay failed", error: error, about: current.videoId)
             }
-            guard !Task.isCancelled, autoplayWanted(), state.currentSong?.videoId == current.videoId else { return }
+            guard !Task.isCancelled, autoplayWanted(), autoplayLoadStillValid(for: current) else { return }
 
             if !resolved.isEmpty {
                 if party.inParty {
@@ -1060,7 +1108,16 @@ public final class PlaybackQueueController {
             // queue, make one delayed fresh request — bounded, so a radio with no usable songs
             // doesn't become permanent polling.
             let at = state.currentIndex
-            guard at == state.songs.count - 1, emptyRefreshesRemaining > 0 else { return }
+            guard at == state.songs.count - 1, emptyRefreshesRemaining > 0 else {
+                // A playlist-radio prefetch that came back empty before the
+                // playlist ended releases its seed, so the next playlist
+                // track retries instead of the queue stopping at the end.
+                if playlistRadioSeedEntryId != nil, autoplayGeneration == generation {
+                    autoplaySeed = nil
+                    playlistRadioSeedEntryId = nil
+                }
+                return
+            }
             emptyRefreshesRemaining -= 1
             do {
                 try await Task.sleep(for: autoplayEmptyRefreshDelay)
@@ -1099,6 +1156,7 @@ public final class PlaybackQueueController {
         ) else { return }
         autoplayTask = nil
         autoplaySeed = nil
+        playlistRadioSeedEntryId = nil
         loadAutoplayForCurrentTrack()
     }
 
@@ -1106,6 +1164,7 @@ public final class PlaybackQueueController {
         autoplayTask?.cancel()
         autoplayTask = nil
         autoplaySeed = nil
+        playlistRadioSeedEntryId = nil
         autoplayLoading = false
         autoplayGeneration += 1
     }
