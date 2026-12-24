@@ -87,10 +87,13 @@ extension AudioPlayerEngine {
         // An HLS asset has no asset-level tracks (they live on the player item's variants), so an
         // empty list only means "no audio" for a non-playlist asset.
         var asset = opened.asset
-        var track = try await asset.loadTracks(withMediaType: .audio).first
+        // Tracks and precise-timing load in parallel: serially, each waits on
+        // the resource loader's first chunked ranges before the item exists.
+        async let loadedTracks = asset.loadTracks(withMediaType: .audio)
+        async let loadedPrecise = try? await asset.load(.providesPreciseDurationAndTiming)
+        var track = try await loadedTracks.first
         guard track != nil || asset.isStreamingPlaylist else { throw PlaybackSourceError.noAudioTrack }
-        var isPrecise = asset.isStreamingPlaylist
-        if !isPrecise { isPrecise = (try? await asset.load(.providesPreciseDurationAndTiming)) == true }
+        var isPrecise = asset.isStreamingPlaylist || (await loadedPrecise) == true
         if preciselyTimed, !isPrecise {
             asset = AudioStreamCache.preciselyTimed(asset)
             track = try await asset.loadTracks(withMediaType: .audio).first
@@ -347,6 +350,19 @@ extension AudioPlayerEngine {
     /// Queues the upcoming item on the session deck. Deferred until the current item's entry is on
     /// the deck; called again from there.
     func preloadUpcoming() {
+        // Non-essential at a start: resolving/preloading the next track
+        // competes for the loader and CPU with the track that just began
+        // (first-second stall), so it waits a few seconds. A queue change
+        // in between re-asks for the new next track.
+        guard let next = upcomingItem, let currentID = currentItem?.id else { preloadUpcomingNow(); return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, self.currentItem?.id == currentID, self.upcomingItem?.id == next.id else { return }
+            self.preloadUpcomingNow()
+        }
+    }
+
+    func preloadUpcomingNow() {
         guard let next = upcomingItem else {
             preloadTask?.cancel()
             active.removeQueued()
