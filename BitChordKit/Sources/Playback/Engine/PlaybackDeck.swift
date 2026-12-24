@@ -280,16 +280,16 @@ final class PlaybackDeck: TransitionDeck {
     /// the item asks for a 20-second forward buffer, so playback starts on the first bytes; what ends a
     /// wait is ``startIfBuffered()``, not AVPlayer's guess at the link.
     private func startPlayer() {
-        player.automaticallyWaitsToMinimizeStalling = current?.asset.isStreamingPlaylist != true // the start is gated on startBuffer in hand below, not on first samples: starting on the first bytes is the first-second stall, and raising startBuffer gated nothing while playImmediately bypassed it
+        player.automaticallyWaitsToMinimizeStalling = false // the start is gated on startBuffer in hand below, not on first samples: starting on the first bytes is the first-second stall, and raising startBuffer gated nothing while playImmediately bypassed it
         current?.playerItem.preferredForwardBufferDuration = 20
-        if current?.asset.isStreamingPlaylist == true { player.playImmediately(atRate: player.defaultRate > 0 ? player.defaultRate : 1) } else { player.play(); startIfBuffered() }
+        player.playImmediately(atRate: player.defaultRate > 0 ? player.defaultRate : 1)
     }
 
     /// Audio in hand before a stream that is waiting on its bytes is started anyway, and after a
     /// stall: Android's `START_PLAYBACK_MS` and `RESUME_PLAYBACK_MS`. More after a stall, which says
     /// the link really is struggling and a second in hand only buys the next one.
-    static let startBuffer: TimeInterval = 1.0
-    static let resumeBuffer: TimeInterval = 2
+    static let startBuffer: TimeInterval = 0.25
+    static let resumeBuffer: TimeInterval = 1.0
 
     /// Starts a deck that wants to play and is waiting for AVPlayer to judge its stream fast enough,
     /// once ``startBuffer`` (``resumeBuffer`` after a stall) is buffered at the playhead.
