@@ -73,6 +73,7 @@ struct QueueNotice: Identifiable, Hashable {
     let id = UUID()
     var message: String
     var symbol: String?
+    var isPlaybackFailure = false
 }
 
 /// Only the removals are reversed. Keep live metadata and any newly loaded AutoPlay tail.
@@ -153,7 +154,7 @@ final class PlayerController {
     @ObservationIgnored var localPlaylistStore: () -> LocalPlaylistStore? = { nil }
     @ObservationIgnored let processors: [AudioDSPProcessor]
     let karaokeSafety = KaraokeSafety()
-    @ObservationIgnored var karaokeRelease: Task<Void, Never>?
+    var karaokeRelease: Task<Void, Never>?
     var karaoke: KaraokePlayback? {
         didSet { updateTransitionSuspension() }
     }
@@ -604,6 +605,7 @@ final class PlayerController {
             skipBlockedArtistSongIfNeeded()
             return
         }
+        if notice?.isPlaybackFailure == true { notice = nil }
         beginStartPlaybackBackgroundTask()
         if engine.currentItem == nil, let song = currentSong {
             // Restored or failed before it ever opened: load it now.
@@ -1095,6 +1097,30 @@ final class PlayerController {
         engine.load(sources.item(for: swapped), startingAt: TimeInterval(positionMs) / 1_000, playWhenReady: nil)
     }
 
+    /// Prepare the replacement like a silent audition. A reset or a seek during the open
+    /// must still find the original stream, cache key and queue identity.
+    func tryUpgrade(_ song: Song, tag: String, stream: ResolvedStream) async -> Bool {
+        let id = "\(PlaybackSourceFactory.itemID(for: song))#\(tag)"
+        let key = AudioCacheKey(trackID: song.videoId, rendition: tag)
+        var publishCache: (() -> Void)?
+        let factory = sources.forcedAssetFactory(for: song, stream: stream, tag: tag, silent: true) { [sources] segmented in
+            publishCache = {
+                sources.playingKeys.set(key.rawValue, for: song.videoId, item: id)
+                if let segmented { sources.completeLater(key, source: segmented, videoId: song.videoId) }
+            }
+        }
+        var item = PlayableItem(song: song, source: .asset(factory), loudnessDb: stream.loudnessDb ?? sources.facts.trackLoudness(song.videoId))
+        item.id = id
+        item.declaredFormat = stream.format
+        return await engine.tryUpgrade(to: item, replacing: sources.engineItemID(for: song)) { [sources] in
+            sources.setRendition(tag, stream: stream, for: song)
+            sources.facts.record(itemID: id, stream: stream)
+            publishCache?()
+            publishCache = nil
+            sources.noteResolved(itemID: id, videoId: song.videoId, stream: stream)
+        }
+    }
+
     /// Puts the playing row onto another copy of the same recording at the current position: a
     /// quality upgrade's `stream` under `tag`, or (nil tag) back onto its ordinary copy.
     func reopenCurrent(onRendition tag: String?, stream: ResolvedStream?) {
@@ -1561,6 +1587,7 @@ extension PlayerController: AudioPlayerEngineDelegate {
     }
 
     func audioPlayerEngine(_ engine: AudioPlayerEngine, didChangeItemTo item: PlayableItem, reason: ItemChangeReason) {
+        if notice?.isPlaybackFailure == true { notice = nil }
         karaoke?.stop()
         switch reason {
         case .requested:
@@ -1611,7 +1638,7 @@ extension PlayerController: AudioPlayerEngineDelegate {
         TrackLog.w("Player", "playback failed (\(willRetry ? "retrying" : "giving up")): \(error.message)",
                    about: song(forEngineItemID: error.itemID)?.videoId ?? TrackLog.currentTrack)
         if let message = playbackFailureMessage(error) {
-            notice = QueueNotice(message: message, symbol: AppSymbol.error)
+            notice = QueueNotice(message: message, symbol: AppSymbol.error, isPlaybackFailure: true)
         }
         // Read now: the engine's own retry captured the same playhead a moment ago.
         failedAt = (error.itemID, engine.position)
