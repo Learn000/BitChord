@@ -52,7 +52,11 @@ actor AudioCacheStore {
     private static let maxOpenFiles = 24
     /// Bump only for incompatible changes to cache keys, audio layout or index records.
     /// Each entry carries this version so compatible songs survive app updates.
-    private static let recordVersion = 1
+    private static func recordVersion(for key: AudioCacheKey) -> Int {
+        // Older automatic replacements lack the matched credits and language. They cannot
+        // be revalidated or safely resumed. Keep original streams and explicit source keys.
+        return key.isSubstitute || key.rendition?.hasPrefix("hifi") == true ? 2 : 1
+    }
 
     struct Configuration: Sendable {
         var directory: URL
@@ -79,6 +83,7 @@ actor AudioCacheStore {
         var mimeType: String?
         var contentType: String?
         var origin: StreamOrigin?
+        var isrc: String?
         /// Sorted by start, never overlapping.
         var spans: [AudioCacheSpan] = []
         var fd: Int32 = -1
@@ -141,6 +146,7 @@ actor AudioCacheStore {
         var contentType: String?
         // Optional to keep existing indexes readable. Never persist request URLs or headers.
         var origin: String?
+        var isrc: String?
         var spans: [SpanRecord]
     }
 
@@ -198,6 +204,7 @@ actor AudioCacheStore {
             fresh.mimeType = entry.mimeType
             fresh.contentType = entry.contentType
             fresh.origin = entry.origin
+            fresh.isrc = entry.isrc
             fresh.spans = entry.spans
             fresh.dirty = entry.dirty
             loaded[entry.key] = fresh
@@ -282,6 +289,11 @@ actor AudioCacheStore {
     func contentLength(of key: AudioCacheKey) async -> Int64? {
         ensureLoaded()
         return entries[key]?.contentLength
+    }
+
+    func recordingCode(of key: AudioCacheKey) -> String? {
+        ensureLoaded()
+        return entries[key]?.isrc
     }
 
     func storedInfo(of key: AudioCacheKey) async -> AudioContentInfo? {
@@ -398,7 +410,7 @@ actor AudioCacheStore {
         ensureLoaded()
         return entries.values.compactMap { entry -> AudioCacheReader? in
             guard entry.key.trackID == trackID, let length = completeLength(entry) else { return nil }
-            return AudioCacheReader(key: entry.key, store: self, size: length, generation: entry.generation)
+            return AudioCacheReader(key: entry.key, store: self, size: length, generation: entry.generation, isrc: entry.isrc)
         }.sorted { ($0.size, $0.key) > ($1.size, $1.key) }
     }
 
@@ -716,6 +728,7 @@ actor AudioCacheStore {
             for try await piece in source.stream(fetch.start..<fetch.requestEnd) {
                 if fetch.persist, entry?.origin == nil, entry?.generation == fetch.generation {
                     entry?.origin = source.cacheOrigin
+                    entry?.isrc = source.cacheISRC
                 }
                 var ready = piece
                 if var held = gate {
@@ -993,12 +1006,13 @@ actor AudioCacheStore {
     private func save(_ entry: Entry) {
         guard entries[entry.key] === entry else { return }
         let record = EntryRecord(
-            version: Self.recordVersion,
+            version: Self.recordVersion(for: entry.key),
             key: entry.key,
             contentLength: entry.contentLength,
             mimeType: entry.mimeType,
             contentType: entry.contentType,
             origin: entry.origin?.rawValue,
+            isrc: entry.isrc,
             spans: entry.spans.map { SpanRecord(start: $0.start, length: $0.length, touched: $0.touched) }
         )
         do {
@@ -1016,6 +1030,7 @@ actor AudioCacheStore {
         let mimeType: String?
         let contentType: String?
         let origin: StreamOrigin?
+        let isrc: String?
         let spans: [AudioCacheSpan]
         let dirty: Bool
     }
@@ -1031,7 +1046,7 @@ actor AudioCacheStore {
             let dataURL = directory.appending(path: base + ".audio")
             guard let data = try? Data(contentsOf: recordURL),
                   let record = try? JSONDecoder().decode(EntryRecord.self, from: data),
-                  record.version == recordVersion else {
+                  record.version == recordVersion(for: record.key) else {
                 try? manager.removeItem(at: recordURL)
                 continue
             }
@@ -1056,7 +1071,7 @@ actor AudioCacheStore {
             described.insert(base)
             loaded.append(LoadedEntry(
                 key: record.key, base: base, contentLength: record.contentLength, mimeType: record.mimeType,
-                contentType: record.contentType, origin: record.origin.flatMap(StreamOrigin.init(rawValue:)),
+                contentType: record.contentType, origin: record.origin.flatMap(StreamOrigin.init(rawValue:)), isrc: record.isrc,
                 spans: spans, dirty: spans.count != record.spans.count
             ))
         }
