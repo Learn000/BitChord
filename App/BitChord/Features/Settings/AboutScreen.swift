@@ -24,7 +24,7 @@ struct AboutScreen: View {
                     symbol: "tag",
                     title: "Version",
                     subtitle: "Installed BitChord build",
-                    value: "v\(SettingsBackup.appVersion) (\(appBuild))"
+                    value: "\(SettingsBackup.appVersion) (\(appBuild)) · \(ForkBuild.version)"
                 )
                 linkRow(
                     symbol: "person.crop.circle.fill",

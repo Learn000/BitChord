@@ -9,6 +9,13 @@ import UniformTypeIdentifiers
 // The Storage and Your data rows of ui/screens/SettingsSheet.kt, and data/stats/Backup.kt's
 // exportTo/importFrom as the screen used them.
 
+/// Our fork's own build number, shown beside the developer's version so a build can be
+/// named exactly ("1.8.1 (26) · v18"). Bump this one constant on every build of ours;
+/// it matches the CHANGES.md section and the IPA name.
+enum ForkBuild {
+    static let version = "v18"
+}
+
 // MARK: - Storage
 
 /// The song cache limit slider (SettingsSheet.kt `SliderRow` over `audioCacheLimitBytes`).
