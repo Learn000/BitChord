@@ -408,7 +408,7 @@ private struct SkipGlyph: View {
     let size: CGFloat
     let preparing: Bool
 
-    @Environment(AppSettings.self) private var settings
+    @Environment(AppSettings.self) private var settings: AppSettings?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -429,14 +429,14 @@ private struct SkipGlyph: View {
 
     private var ring: some View {
         let diameter = size * 0.92
-        return TimelineView(.animation(paused: reduceMotion || settings.reduceAnimation)) { context in
+        return TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || settings?.reduceAnimation == true)) { context in
             let turn = context.date.timeIntervalSinceReferenceDate
                 .truncatingRemainder(dividingBy: 1.1) / 1.1
             Circle()
                 .trim(from: 0, to: 0.72)
                 .stroke(Color.white.opacity(0.92), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 .frame(width: diameter, height: diameter)
-                .rotationEffect(.degrees(reduceMotion || settings.reduceAnimation ? -90 : turn * 360 - 90))
+                .rotationEffect(.degrees(reduceMotion || settings?.reduceAnimation == true ? -90 : turn * 360 - 90))
         }
         .frame(width: diameter, height: diameter)
     }

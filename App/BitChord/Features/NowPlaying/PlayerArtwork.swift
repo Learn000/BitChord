@@ -221,14 +221,14 @@ struct SkipPreparationGlow: View {
     let direction: ManualSkipDirection
     let color: Color
 
-    @Environment(AppSettings.self) private var settings
+    @Environment(AppSettings.self) private var settings: AppSettings?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion || settings.reduceAnimation)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || settings?.reduceAnimation == true)) { context in
             let cycle = context.date.timeIntervalSinceReferenceDate
                 .truncatingRemainder(dividingBy: 2.2) / 2.2
-            let breath = (reduceMotion || settings.reduceAnimation)
+            let breath = (reduceMotion || settings?.reduceAnimation == true)
                 ? 0.5
                 : 0.5 + 0.5 * sin(cycle * 2 * .pi)
             LinearGradient(
