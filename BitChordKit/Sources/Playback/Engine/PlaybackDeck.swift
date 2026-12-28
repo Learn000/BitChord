@@ -782,12 +782,30 @@ final class PlaybackDeck: TransitionDeck {
             timingLoggedFirstSample = true
             PlaybackLog.debug("timing first-buffered msSinceAsset=\(timingSetAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1) status=\(String(describing: item.status)) timeControl=\(String(describing: player.timeControlStatus))")
         }
-        guard item.status == .readyToPlay, item.isPlaybackLikelyToKeepUp || item.isPlaybackBufferFull else { return false }
-        // Arming waits for the start gate's buffer too, or a crossfade's incoming deck is
-        // held at the gate while the fade's position-driven progress freezes.
-        let nearEnd = entry.duration.map { position + Self.startBuffer >= $0 } ?? false
-        guard entry.asset.isStreamingPlaylist || nearEnd || loadedAhead(of: entry) >= Self.startBuffer else { return false }
-        return !wantsPreroll || prerolled
+        // Not `isPlaybackLikelyToKeepUp`: that prediction does not work through the cache's
+        // resource loader (see `startIfBuffered`), so a not-yet-loaded track could hold the
+        // start buffer in hand and still never read as ready while paused — a manual blend
+        // into it then timed out and cut to a plain load instead of fading. The buffer
+        // actually in hand is the gate, the same one the start gate uses.
+        return Self.isReadyToStart(
+            statusReady: item.status == .readyToPlay,
+            streamingPlaylist: entry.asset.isStreamingPlaylist,
+            likelyToKeepUp: item.isPlaybackLikelyToKeepUp || item.isPlaybackBufferFull,
+            loadedAhead: loadedAhead(of: entry),
+            nearEnd: entry.duration.map { position + Self.startBuffer >= $0 } ?? false,
+            prerollDone: !wantsPreroll || prerolled
+        )
+    }
+
+    /// Arming waits for the start gate's buffer too, or a crossfade's incoming deck is
+    /// held at the gate while the fade's position-driven progress freezes. A playlist is
+    /// the one case AVPlayer's keep-up prediction does hold for (it fetches the segments
+    /// itself), so it keeps that gate instead of the buffer count.
+    static func isReadyToStart(statusReady: Bool, streamingPlaylist: Bool, likelyToKeepUp: Bool,
+                               loadedAhead: TimeInterval, nearEnd: Bool, prerollDone: Bool) -> Bool {
+        guard statusReady, prerollDone else { return false }
+        if streamingPlaylist { return likelyToKeepUp }
+        return nearEnd || loadedAhead >= startBuffer
     }
 
     /// Nothing loaded, or what was loaded failed (Media3's `STATE_IDLE`).
@@ -841,6 +859,10 @@ final class PlaybackDeck: TransitionDeck {
             entry.playerItem.observe(\.loadedTimeRanges, options: [.new]) { [weak self] _, _ in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
+                        // Bytes landing may be what a preroll attempt was waiting on (the
+                        // item read ready before the player did): retry it, or readiness
+                        // waits on a preroll that was never re-attempted.
+                        self?.attemptPreroll()
                         self?.startIfBuffered()
                         self?.resumeIfBytesArrived()
                     }

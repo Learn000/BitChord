@@ -679,10 +679,54 @@ final class ManualCrossfadeTests: XCTestCase {
         let controller = CrossfadeController(host: host)
         host.deckA.position = 10
         XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("two", duration: 30), fade: 6))
-        host.now += CrossfadeController.armTimeout + 0.1
+        host.now += CrossfadeController.manualArmTimeout + 0.1
         controller.tick()
         XCTAssertEqual(controller.phase, .idle)
         XCTAssertEqual(host.manualFailures, ["two"])
+    }
+
+    /// A target that was not loaded at all takes a while to resolve and buffer: the blend
+    /// still happens when it lands, instead of timing out into a plain cut.
+    func testASlowlyLoadingTargetStillBlendsWhenItBecomesReady() {
+        let host = FakeCrossfadeHost.playing()
+        let controller = CrossfadeController(host: host)
+        host.deckA.position = 10
+        XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("two", duration: 30), fade: 6))
+        host.now += 15
+        host.deckA.position = 25
+        controller.tick()
+        XCTAssertEqual(controller.phase, .arming, "still preparing: no cut while it loads")
+        XCTAssertTrue(host.manualFailures.isEmpty)
+        host.deckB.isReadyToPlay = true
+        controller.tick()
+        XCTAssertEqual(controller.phase, .fading)
+        XCTAssertEqual(host.manualHandoffs, 1)
+        XCTAssertTrue(host.manualFailures.isEmpty)
+    }
+
+    /// Readiness is the start buffer actually in hand, not AVPlayer's keep-up prediction:
+    /// through the cache's resource loader that prediction never lands for a paused,
+    /// not-yet-loaded track, which is what left manual blends timing out into a cut.
+    func testReadinessIsTheStartBufferInHand() {
+        XCTAssertTrue(PlaybackDeck.isReadyToStart(
+            statusReady: true, streamingPlaylist: false, likelyToKeepUp: false, loadedAhead: PlaybackDeck.startBuffer,
+            nearEnd: false, prerollDone: true))
+        XCTAssertFalse(PlaybackDeck.isReadyToStart(
+            statusReady: true, streamingPlaylist: false, likelyToKeepUp: false, loadedAhead: PlaybackDeck.startBuffer - 0.1,
+            nearEnd: false, prerollDone: true))
+        XCTAssertFalse(PlaybackDeck.isReadyToStart(
+            statusReady: false, streamingPlaylist: false, likelyToKeepUp: false, loadedAhead: 30,
+            nearEnd: false, prerollDone: true))
+        XCTAssertFalse(PlaybackDeck.isReadyToStart(
+            statusReady: true, streamingPlaylist: false, likelyToKeepUp: false, loadedAhead: 30,
+            nearEnd: false, prerollDone: false))
+        XCTAssertTrue(PlaybackDeck.isReadyToStart(
+            statusReady: true, streamingPlaylist: true, likelyToKeepUp: true, loadedAhead: 0,
+            nearEnd: false, prerollDone: true))
+        XCTAssertFalse(PlaybackDeck.isReadyToStart(
+            statusReady: true, streamingPlaylist: true, likelyToKeepUp: false, loadedAhead: 0,
+            nearEnd: false, prerollDone: true),
+            "a playlist keeps AVPlayer's keep-up gate, which does hold for HLS")
     }
 
     func testCancellingWhilePreparingDropsItWithoutAFailure() {

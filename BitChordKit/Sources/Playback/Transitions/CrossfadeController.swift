@@ -125,8 +125,11 @@ final class CrossfadeController {
     /// moves on plainly — a missed crossfade rather than a broken one.
     static let armTimeout: TimeInterval = 12
     /// A manual skip is waiting on its target with the listener's finger still warm: past
-    /// this, loading it plainly (with its retry path) beats preparing any longer.
-    static let manualArmTimeout: TimeInterval = 8
+    /// this, loading it plainly (with its retry path) beats preparing any longer. Long
+    /// enough for a not-yet-loaded track to resolve and buffer its start while the current
+    /// one keeps sounding — the listener asked to blend into it once it loads, not to cut
+    /// to it because resolving took longer than a cached track's open.
+    static let manualArmTimeout: TimeInterval = 20
     /// Automix's overlap before analysis lands, when the listener has no crossfade length set.
     static let defaultSmartFallback: TimeInterval = 6
     /// Where ``startLatency`` starts before anything has been measured: what an `AVPlayer` with a
