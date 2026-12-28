@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 /// named exactly ("1.8.1 (26) · v18"). Bump this one constant on every build of ours;
 /// it matches the CHANGES.md section and the IPA name.
 enum ForkBuild {
-    static let version = "v18"
+    static let version = "v19"
 }
 
 // MARK: - Storage

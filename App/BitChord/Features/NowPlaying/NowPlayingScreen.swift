@@ -394,7 +394,9 @@ private struct PortraitPlayer: View {
                     pausedForTransition: moving || model.sheet != nil,
                     onCanvasRendered: { model.canvas.rendered = $0 },
                     onCanvasAspect: { model.canvas.aspect = $0 },
-                    onCanvasFrame: canvasFrameHandler(main: main)
+                    onCanvasFrame: canvasFrameHandler(main: main),
+                    preparing: main ? player.manualSkipPreparation : nil,
+                    glowColor: skipGlowColor
                 )
                 .docked(
                     open: CGRect(x: 0, y: 0, width: size.width, height: heroHeight),
@@ -659,6 +661,12 @@ private struct PortraitPlayer: View {
         model.artwork.image ?? PlayerArtworkLoader.standIn(for: song)
     }
 
+    /// The preparation glow's colour, taken from the cover itself.
+    private var skipGlowColor: Color {
+        model.tint.currentSeed(for: PlayerArtworkLoader.url(for: song))?
+            .palette(dark: true).accent.color ?? .white
+    }
+
     /// The sleeve (the card, or the thumb over a panel), once, above the player and outside its
     /// fade, and the stats on its foot. The banner is the sleeve's stand-in on the main pane.
     private func artworkOverlay(_ slots: [ArtworkSlot], main: Bool, hero: Bool) -> some View {
@@ -682,7 +690,9 @@ private struct PortraitPlayer: View {
                             isPlaying: player.isPlaying,
                             pausedForTransition: router.nowPlaying.isMoving || model.sheet != nil,
                             onCanvasRendered: { model.canvas.rendered = $0 },
-                            onCanvasFrame: canvasFrameHandler(main: main)
+                            onCanvasFrame: canvasFrameHandler(main: main),
+                            preparing: main ? player.manualSkipPreparation : nil,
+                            glowColor: skipGlowColor
                         )
                         .docked(open: rect, shape: ArtworkShape(corner: main ? 8 : 6, castsShadow: image != nil), pose: pose)
                         .animation(reduceAnimation ? nil : .spring(response: 0.55, dampingFraction: 0.62), value: player.playWhenReady)

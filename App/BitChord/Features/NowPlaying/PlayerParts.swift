@@ -354,6 +354,7 @@ struct PlayerTransport: View {
             isLoading: player.pipelineStatus == .resolving || player.isSwappingVersion,
             previousEnabled: !locked && (player.hasPrevious || canRestartCurrent),
             nextEnabled: PlayerTransportState.nextEnabled(controlsLocked: locked, hasNext: player.hasNext),
+            preparing: player.manualSkipPreparation,
             compact: compact,
             onPrevious: { player.previous() },
             onPlayPause: { player.togglePlayPause() },

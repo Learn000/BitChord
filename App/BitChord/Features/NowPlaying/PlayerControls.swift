@@ -333,6 +333,9 @@ struct PlayerTransportRow: View {
     var isLoading: Bool
     var previousEnabled: Bool
     var nextEnabled: Bool
+    /// A blended skip is preparing that way: the arrow gives way to a thin turning ring
+    /// inside the same glass circle, wordlessly, until the blend begins.
+    var preparing: ManualSkipDirection?
     var compact = false
     var onPrevious: () -> Void
     var onPlayPause: () -> Void
@@ -348,9 +351,7 @@ struct PlayerTransportRow: View {
                 Haptics.shared.play(.skipPrevious)
                 onPrevious()
             } label: {
-                Image(systemName: AppSymbol.previous)
-                    .flipsForRightToLeftLayoutDirection(true)
-                    .font(.system(size: skip))
+                SkipGlyph(symbol: AppSymbol.previous, size: skip, preparing: preparing == .backward)
                     .frame(width: touch * 0.75, height: touch)
             }
             .disabled(!previousEnabled)
@@ -381,9 +382,7 @@ struct PlayerTransportRow: View {
                 Haptics.shared.play(.skipNext)
                 onNext()
             } label: {
-                Image(systemName: AppSymbol.next)
-                    .flipsForRightToLeftLayoutDirection(true)
-                    .font(.system(size: skip))
+                SkipGlyph(symbol: AppSymbol.next, size: skip, preparing: preparing == .forward)
                     .frame(width: touch * 0.75, height: touch)
             }
             .disabled(!nextEnabled)
@@ -398,6 +397,48 @@ struct PlayerTransportRow: View {
         .artworkInk()
         .animation(.easeOut(duration: 0.2), value: previousEnabled)
         .animation(.easeOut(duration: 0.2), value: nextEnabled)
+    }
+}
+
+/// A skip arrow, or — while a blended skip prepares — a thin ring turning in its place,
+/// inside the same circle and at the same size, so nothing on screen moves. A further press
+/// just keeps it turning. Still under Reduce Motion / reduce-animation: a quiet arc.
+private struct SkipGlyph: View {
+    let symbol: String
+    let size: CGFloat
+    let preparing: Bool
+
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if preparing {
+                ring
+                    .transition(.opacity)
+            } else {
+                Image(systemName: symbol)
+                    .flipsForRightToLeftLayoutDirection(true)
+                    .font(.system(size: size))
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: preparing)
+        .accessibilityHidden(true)
+    }
+
+    private var ring: some View {
+        let diameter = size * 0.92
+        return TimelineView(.animation(paused: reduceMotion || settings.reduceAnimation)) { context in
+            let turn = context.date.timeIntervalSinceReferenceDate
+                .truncatingRemainder(dividingBy: 1.1) / 1.1
+            Circle()
+                .trim(from: 0, to: 0.72)
+                .stroke(Color.white.opacity(0.92), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .frame(width: diameter, height: diameter)
+                .rotationEffect(.degrees(reduceMotion || settings.reduceAnimation ? -90 : turn * 360 - 90))
+        }
+        .frame(width: diameter, height: diameter)
     }
 }
 

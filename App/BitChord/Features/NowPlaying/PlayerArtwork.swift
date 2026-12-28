@@ -171,6 +171,9 @@ struct PlayerSleeve: View {
     var pausedForTransition = false
     var onCanvasRendered: (Bool) -> Void = { _ in }
     var onCanvasFrame: ((ArtworkPixels) -> Void)?
+    /// A blended skip preparing that way: a soft light on that side of the cover.
+    var preparing: ManualSkipDirection?
+    var glowColor: Color = .white
 
     var body: some View {
         // Overlays of a flexible base, so a filled picture can't size the sleeve: `scaledToFill`
@@ -200,7 +203,49 @@ struct PlayerSleeve: View {
                     )
                 }
             }
+            .overlay {
+                if let preparing {
+                    SkipPreparationGlow(direction: preparing, color: glowColor)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.45), value: preparing)
             .animation(.easeOut(duration: 0.25), value: image == nil)
+    }
+}
+
+/// Wordless preparation light: a soft glow breathing in from the side the skip is heading
+/// (forward from the right, back from the left), in a colour taken from the cover itself.
+/// It dissolves as the blend begins. No text, nothing moves, hit-testing untouched.
+struct SkipPreparationGlow: View {
+    let direction: ManualSkipDirection
+    let color: Color
+
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion || settings.reduceAnimation)) { context in
+            let cycle = context.date.timeIntervalSinceReferenceDate
+                .truncatingRemainder(dividingBy: 2.2) / 2.2
+            let breath = (reduceMotion || settings.reduceAnimation)
+                ? 0.5
+                : 0.5 + 0.5 * sin(cycle * 2 * .pi)
+            LinearGradient(
+                stops: [
+                    .init(color: color.opacity(0.42 + 0.30 * breath), location: 0),
+                    .init(color: color.opacity(0.16 + 0.10 * breath), location: 0.34),
+                    .init(color: .clear, location: 0.72),
+                ],
+                // Physical sides, not leading/trailing: forward glows from the right
+                // even in Hebrew, where trailing is the left.
+                startPoint: UnitPoint(x: direction == .forward ? 1 : 0, y: 0.5),
+                endPoint: UnitPoint(x: direction == .forward ? 0 : 1, y: 0.5)
+            )
+            .blendMode(.plusLighter)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -219,6 +264,8 @@ struct PlayerHeroBanner: View {
     var onCanvasRendered: (Bool) -> Void = { _ in }
     var onCanvasAspect: (CGFloat) -> Void = { _ in }
     var onCanvasFrame: ((ArtworkPixels) -> Void)?
+    var preparing: ManualSkipDirection?
+    var glowColor: Color = .white
 
     var body: some View {
         // Overlays of a flexible clear base, so the filled picture can't size the banner.
@@ -257,6 +304,13 @@ struct PlayerHeroBanner: View {
                 .frame(height: 180)
                 .allowsHitTesting(false)
             }
+            .overlay {
+                if let preparing {
+                    SkipPreparationGlow(direction: preparing, color: glowColor)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.45), value: preparing)
             .animation(.easeOut(duration: 0.3), value: image == nil)
     }
 }

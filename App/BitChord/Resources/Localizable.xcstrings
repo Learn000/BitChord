@@ -117020,6 +117020,12 @@
             "state": "translated",
             "value": "YouTube"
           }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "יוטיוב"
+          }
         }
       }
     },

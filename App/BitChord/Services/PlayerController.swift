@@ -134,6 +134,12 @@ extension PlaybackEventObserver {
     func playback(didChangeLike status: LikeStatus, song: Song) {}
 }
 
+/// Which way a blended manual skip is heading, while its target prepares.
+enum ManualSkipDirection: Equatable {
+    case forward
+    case backward
+}
+
 /// The app's one player API.
 ///
 /// Binds ``PlaybackQueueController`` (what plays, in which order) to ``AudioPlayerEngine`` (how
@@ -221,7 +227,14 @@ final class PlayerController {
     /// held until the blend hands off and the queue follows. Pressing next/previous again
     /// moves the target one row further, so the last press wins and no song is skipped by
     /// accident. Cleared by any other queue change, a seek, a pause, or switching it off.
-    @ObservationIgnored private var pendingManualSkip: (index: Int, itemID: String)?
+    @ObservationIgnored private var pendingManualSkip: (index: Int, itemID: String, forward: Bool)? {
+        didSet { manualSkipPreparation = pendingManualSkip.map { $0.forward ? .forward : .backward } }
+    }
+    /// Which way a blended skip is preparing, for the player's wordless indicator (the ring
+    /// in the skip button, the glow on that side of the cover). Observable, unlike the
+    /// pending record itself: set the moment the press lands — even when the target hasn't
+    /// loaded at all — and cleared when the blend hands off, fails, or is taken back.
+    private(set) var manualSkipPreparation: ManualSkipDirection?
     @ObservationIgnored private var lastStartedSong: Song?
     /// The last checkpointed position of each item, in ms. The engine resets its own `position`
     /// before announcing a track it had to open itself (nothing preloaded, or a skip), so the
@@ -656,7 +669,7 @@ final class PlayerController {
     @discardableResult
     func next() -> Bool {
         if let target = manualSkipTarget(forward: true) {
-            return beginManualSkip(to: target)
+            return beginManualSkip(to: target, forward: true)
         }
         if validPendingManualSkip() != nil, settings.effectiveManualCrossfade {
             // Pressing back towards the playing track takes the pending skip back; pressing
@@ -679,7 +692,7 @@ final class PlayerController {
         let withinRestartWindow = engine.position * 1_000 <= Double(PlaybackQueueController.restartThresholdMs)
         if withinRestartWindow || validPendingManualSkip() != nil,
            let target = manualSkipTarget(forward: false) {
-            return beginManualSkip(to: target)
+            return beginManualSkip(to: target, forward: false)
         }
         if validPendingManualSkip() != nil, settings.effectiveManualCrossfade {
             if manualSkipRawTarget(forward: false) == queue.state.currentIndex {
@@ -695,7 +708,7 @@ final class PlayerController {
     /// very item, the queue hasn't reached or moved its row. Anything else (an interruption
     /// or sleep timer pausing the engine directly, a queue edit) leaves a stale record that
     /// must not push the next press one row too far.
-    private func validPendingManualSkip() -> (index: Int, itemID: String)? {
+    private func validPendingManualSkip() -> (index: Int, itemID: String, forward: Bool)? {
         guard let pending = pendingManualSkip else { return nil }
         let state = queue.state
         guard engine.manualCrossfadeItemID == pending.itemID,
@@ -743,7 +756,7 @@ final class PlayerController {
 
     /// Starts (or re-targets) the blend into queue row `target`. The queue itself only moves
     /// when the blend hands off; until then the current song keeps sounding and showing.
-    private func beginManualSkip(to target: Int) -> Bool {
+    private func beginManualSkip(to target: Int, forward: Bool) -> Bool {
         let song = queue.state.songs[target]
         let item = sources.item(for: song)
         guard engine.crossfadeTo(item) else {
@@ -753,7 +766,7 @@ final class PlayerController {
             queue.seek(toItem: target)
             return true
         }
-        pendingManualSkip = (target, item.id)
+        pendingManualSkip = (target, item.id, forward)
         beginStartPlaybackBackgroundTask()
         return true
     }
