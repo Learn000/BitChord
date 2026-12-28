@@ -26,6 +26,8 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(s.wifiOnlyDownloads)
         XCTAssertEqual(s.upgradeLengthSlackSeconds, 3)
         XCTAssertEqual(s.crossfadeSeconds, 0)
+        XCTAssertTrue(s.manualCrossfadeEnabled, "the experimental blended skip is on until turned off")
+        XCTAssertFalse(s.effectiveManualCrossfade, "but it needs a crossfade length to blend over")
         XCTAssertFalse(s.smartFadeEnabled)
         XCTAssertEqual(s.automixPerformanceMode, .balanced)
         XCTAssertFalse(s.skipSilence)

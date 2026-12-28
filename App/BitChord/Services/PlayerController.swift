@@ -217,6 +217,11 @@ final class PlayerController {
     /// Set while the queue follows a move the engine already made, so the queue's report of it
     /// isn't loaded into the engine a second time.
     @ObservationIgnored private var followingEngine = false
+    /// A manual skip blending into its target (experimental): the queue row it is heading for,
+    /// held until the blend hands off and the queue follows. Pressing next/previous again
+    /// moves the target one row further, so the last press wins and no song is skipped by
+    /// accident. Cleared by any other queue change, a seek, a pause, or switching it off.
+    @ObservationIgnored private var pendingManualSkip: (index: Int, itemID: String)?
     @ObservationIgnored private var lastStartedSong: Song?
     /// The last checkpointed position of each item, in ms. The engine resets its own `position`
     /// before announcing a track it had to open itself (nothing preloaded, or a skip), so the
@@ -281,6 +286,7 @@ final class PlayerController {
             return self.settings.bluetoothAutoPlay && self.currentSong != nil &&
                 !self.isInParty && !self.isSwappingVersion
         }
+        engine.onManualCrossfadeFailed = { [weak self] itemID in self?.manualCrossfadeFailed(itemID) }
         engine.sourceRecovery = { [weak self, sources] item, reason in
             if let self, await self.fellBackToYouTube(item, reason: reason) { return nil }
             return await sources.recoveredSource(for: item, reason: reason)
@@ -624,6 +630,9 @@ final class PlayerController {
     }
 
     func pause() {
+        // Pausing takes back a blended skip still preparing; one already sounding parks
+        // with the transport and finishes on resume.
+        cancelPendingManualSkip()
         endStartPlaybackBackgroundTask()
         musicOnlyHold = nil
         transportGeneration &+= 1
@@ -642,15 +651,139 @@ final class PlayerController {
     }
 
     /// Next. Returns false when there is nowhere to go or a party host holds the controls.
+    /// With the experimental manual crossfade on, the next track is prepared while this one
+    /// keeps sounding and the skip blends into it; off, it cuts exactly as before.
     @discardableResult
     func next() -> Bool {
-        refusalNotice(queue.skipToNext()) == .done
+        if let target = manualSkipTarget(forward: true) {
+            return beginManualSkip(to: target)
+        }
+        if validPendingManualSkip() != nil, settings.effectiveManualCrossfade {
+            // Pressing back towards the playing track takes the pending skip back; pressing
+            // past the last row has nowhere further to go. Either way the blend stands or
+            // falls as the last press meant, never silently onwards.
+            if manualSkipRawTarget(forward: true) == queue.state.currentIndex {
+                cancelPendingManualSkip()
+            }
+            return true
+        }
+        cancelPendingManualSkip()
+        return refusalNotice(queue.skipToNext()) == .done
     }
 
     /// Previous: back a track within the first 10 s, otherwise to the start of this one.
+    /// While a blended skip is preparing, the 10 s rule is not re-read: the press that
+    /// started it already decided, and another press goes one row further back.
     @discardableResult
     func previous() -> Bool {
-        refusalNotice(queue.skipToPrevious(positionMs: Int64(engine.position * 1_000))) == .done
+        let withinRestartWindow = engine.position * 1_000 <= Double(PlaybackQueueController.restartThresholdMs)
+        if withinRestartWindow || validPendingManualSkip() != nil,
+           let target = manualSkipTarget(forward: false) {
+            return beginManualSkip(to: target)
+        }
+        if validPendingManualSkip() != nil, settings.effectiveManualCrossfade {
+            if manualSkipRawTarget(forward: false) == queue.state.currentIndex {
+                cancelPendingManualSkip()
+            }
+            return true
+        }
+        cancelPendingManualSkip()
+        return refusalNotice(queue.skipToPrevious(positionMs: Int64(engine.position * 1_000))) == .done
+    }
+
+    /// The pending blended skip, while it is still real: the engine is still preparing that
+    /// very item, the queue hasn't reached or moved its row. Anything else (an interruption
+    /// or sleep timer pausing the engine directly, a queue edit) leaves a stale record that
+    /// must not push the next press one row too far.
+    private func validPendingManualSkip() -> (index: Int, itemID: String)? {
+        guard let pending = pendingManualSkip else { return nil }
+        let state = queue.state
+        guard engine.manualCrossfadeItemID == pending.itemID,
+              state.songs.indices.contains(pending.index), pending.index != state.currentIndex,
+              sources.engineItemID(for: state.songs[pending.index]) == pending.itemID else {
+            pendingManualSkip = nil
+            return nil
+        }
+        return pending
+    }
+
+    /// One row from the pending target (or the playing row) in `forward`'s direction,
+    /// wrapping under repeat-all, stepping over blocked artists the plain skip would
+    /// auto-skip anyway. Nil at the queue's end.
+    private func manualSkipRawTarget(forward: Bool) -> Int? {
+        let state = queue.state
+        guard !state.songs.isEmpty else { return nil }
+        var from = validPendingManualSkip()?.index ?? state.currentIndex
+        for _ in 0..<state.songs.count {
+            let next: Int?
+            if forward {
+                next = from + 1 < state.songs.count ? from + 1
+                    : (state.repeatMode == .all ? 0 : nil)
+            } else {
+                next = from > 0 ? from - 1
+                    : (state.repeatMode == .all ? state.songs.count - 1 : nil)
+            }
+            guard let next else { return nil }
+            if !BlockedArtists.isBlocked(state.songs[next]) { return next }
+            from = next
+        }
+        return nil
+    }
+
+    /// Where a blended skip would land, or nil when it shouldn't blend: the experiment is
+    /// off, a party host holds the controls, or nothing is actually sounding to blend from.
+    /// From a pending target, one row further — the last press wins.
+    private func manualSkipTarget(forward: Bool) -> Int? {
+        guard settings.effectiveManualCrossfade, !controlsLocked, !isInParty,
+              engine.playWhenReady, engine.isPlaying else { return nil }
+        guard let target = manualSkipRawTarget(forward: forward),
+              target != queue.state.currentIndex else { return nil }
+        return target
+    }
+
+    /// Starts (or re-targets) the blend into queue row `target`. The queue itself only moves
+    /// when the blend hands off; until then the current song keeps sounding and showing.
+    private func beginManualSkip(to target: Int) -> Bool {
+        let song = queue.state.songs[target]
+        let item = sources.item(for: song)
+        guard engine.crossfadeTo(item) else {
+            // The engine wouldn't blend (a swap, the sleep timer, the track ending): skip
+            // plainly to the same row the press meant.
+            cancelPendingManualSkip()
+            queue.seek(toItem: target)
+            return true
+        }
+        pendingManualSkip = (target, item.id)
+        beginStartPlaybackBackgroundTask()
+        return true
+    }
+
+    /// The blend's target couldn't be prepared: load that row plainly, with the usual retry
+    /// and error path. The current track never stopped sounding meanwhile.
+    private func manualCrossfadeFailed(_ itemID: String) {
+        guard let pending = pendingManualSkip, pending.itemID == itemID else { return }
+        // Deferred a tick: one failure path is the current track ending into its queued
+        // successor while the target prepared, and that advance is still being reported.
+        // After it, the queue may already sit on the target — then nothing is owed.
+        Task { @MainActor [weak self] in
+            guard let self, self.pendingManualSkip?.itemID == itemID else { return }
+            self.pendingManualSkip = nil
+            // The row may have moved or been deleted while preparing: find it by identity,
+            // never jump to whatever now sits at the old index.
+            let state = self.queue.state
+            let index = state.songs.indices.contains(pending.index)
+                && self.sources.engineItemID(for: state.songs[pending.index]) == itemID
+                ? pending.index
+                : state.songs.firstIndex { self.sources.engineItemID(for: $0) == itemID }
+            guard let index, state.currentIndex != index else { return }
+            self.queue.seek(toItem: index)
+        }
+    }
+
+    private func cancelPendingManualSkip() {
+        guard pendingManualSkip != nil else { return }
+        pendingManualSkip = nil
+        engine.cancelManualCrossfade()
     }
 
     func seek(to seconds: TimeInterval) {
@@ -658,6 +791,7 @@ final class PlayerController {
             notice = QueueNotice(message: L10n.listenTogetherHostOnlyNotice, symbol: nil)
             return
         }
+        cancelPendingManualSkip()
         engine.seek(to: seconds)
         // Here rather than in the checkpoint handler, which drops zeros: a seek to the start is real. The engine's
         // position is the clamped target.
@@ -1230,6 +1364,9 @@ final class PlayerController {
     // MARK: - Queue → engine
 
     private func queueDidChangeItem(_ change: QueueItemChange) {
+        // Any queue move that isn't the blend handing off supersedes a pending blended skip.
+        // (The handoff clears it first, in the engine delegate below.)
+        cancelPendingManualSkip()
         if pendingQueueUndo != nil { dismissQueueUndo() }
         transportGeneration &+= 1
         guard let song = change.song else {
@@ -1440,6 +1577,14 @@ final class PlayerController {
         trackers.append(ChangeTracker.track({ settings.effectiveCrossfadeSeconds }) { [weak self] seconds in
             self?.engine.crossfadeDuration = TimeInterval(seconds)
         })
+        trackers.append(ChangeTracker.track({ settings.effectiveManualCrossfade }) { [weak self] on in
+            // Switching the experiment off mid-preparation cuts to the pending target at
+            // once, as a plain skip would have; from here skips cut exactly as before.
+            guard !on, let self, let pending = self.validPendingManualSkip() else { return }
+            self.pendingManualSkip = nil
+            self.engine.cancelManualCrossfade()
+            self.queue.seek(toItem: pending.index)
+        })
         trackers.append(ChangeTracker.track({ !settings.pureAudio && settings.skipSilence }) { [weak self] on in
             self?.engine.skipSilence = on
         })
@@ -1592,6 +1737,28 @@ extension PlayerController: AudioPlayerEngineDelegate {
         switch reason {
         case .requested:
             break
+        case .manualCrossfade:
+            // The blended skip is audible: move the queue to the row it was heading for
+            // (which repeated presses may have pushed past the immediate neighbour).
+            let pending = pendingManualSkip
+            pendingManualSkip = nil
+            // The pending row, unless a queue edit moved it while the target prepared.
+            let pendingIndex = pending.flatMap { pending -> Int? in
+                guard pending.itemID == item.id, queue.state.songs.indices.contains(pending.index),
+                      sources.engineItemID(for: queue.state.songs[pending.index]) == item.id else { return nil }
+                return pending.index
+            }
+            if let index = pendingIndex ?? queueIndex(ofItem: item) {
+                followingEngine = true
+                queue.seek(toItem: index)
+                followingEngine = false
+            } else {
+                // The target row was deleted while it prepared and is sounding anyway:
+                // move the queue on plainly rather than leave it pointing at the old song.
+                followingEngine = true
+                queue.trackDidFinish()
+                followingEngine = false
+            }
         case .ended, .crossfade, .repeated:
             // The engine moved on by itself: the queue follows (transition bookkeeping, AutoPlay
             // top-up, the restart snapshot) and reports a change the handler recognises.

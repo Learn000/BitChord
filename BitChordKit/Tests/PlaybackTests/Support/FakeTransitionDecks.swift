@@ -53,6 +53,8 @@ final class FakeCrossfadeHost: CrossfadeHost {
 
     var armed: [(item: PlayableItem, cue: TimeInterval, rate: Float)] = []
     var handoffs = 0
+    var manualHandoffs = 0
+    var manualFailures: [String] = []
     var sleepFadesFinished = 0
     var transitioning = false
     var mixInProgress = false
@@ -78,12 +80,21 @@ final class FakeCrossfadeHost: CrossfadeHost {
         standby.knownDuration = upcomingDuration
     }
 
-    func handOffToStandby() {
+    func handOffToStandby(manual: Bool) {
         handoffs += 1
+        if manual { manualHandoffs += 1 }
         swap(&active, &standby)
-        current = upcoming
+        if let loaded = active.loadedItemID {
+            current = FakeCrossfadeHost.item(loaded, duration: active.knownDuration)
+        } else {
+            current = upcoming
+        }
         currentEnd = active.knownDuration
         upcoming = nil
+    }
+
+    func manualCrossfadeFailed(itemID: String) {
+        manualFailures.append(itemID)
     }
 
     func retire(_ deck: TransitionDeck) {

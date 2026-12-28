@@ -50,7 +50,7 @@ enum SettingsRowID: String, CaseIterable, Hashable {
     case downloadQuality, downloadWifiOnly, exportCompatibleDownloads, downloadCanvas,
          keepLikedDownloaded, autoSyncPlaylists, syncedPlaylists, syncNow
     // Playback
-    case pureAudio, preferMusicOnly, loudnessNormalization, loudnessOffOnSpeaker, crossfade, automix,
+    case pureAudio, preferMusicOnly, loudnessNormalization, loudnessOffOnSpeaker, crossfade, manualCrossfade, automix,
          automixPerformance, karaoke, skipSilence, hapticFeedback, musicHaptics, sleepTimerFadeOut, bluetoothAutoPlay, spatialAudio, equalizer
     // Appearance
     case theme, appFont, reduceAnimation, liquidGlass, glassPerformance, progressiveBlur, reduceDynamicBlur, disableBlendEffects, showListenTogetherButton,
@@ -212,6 +212,7 @@ enum SettingsCatalog {
         if !v.automix {
             playback.append(row(.crossfade, L10n.crossfade, "fade", "gapless"))
         }
+        playback.append(row(.manualCrossfade, L10n.manualCrossfade, "skip", "next", "fade", "experimental", "beta"))
         playback += [
             row(.automix, L10n.automix, "crossfade", "smart fade", "mix"),
             row(.automixPerformance, L10n.automixPerformance, "cpu", "battery"),

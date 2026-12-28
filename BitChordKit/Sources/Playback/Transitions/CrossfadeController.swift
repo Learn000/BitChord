@@ -45,8 +45,12 @@ protocol CrossfadeHost: AnyObject {
     /// Loads `item` onto the standby deck at `cue`, silent and paused, at `rate`.
     func armIncoming(_ item: PlayableItem, cue: TimeInterval, rate: Float)
     /// Moves the session onto the standby deck, which has just started the incoming track, and
-    /// stops the outgoing deck advancing into it by itself.
-    func handOffToStandby()
+    /// stops the outgoing deck advancing into it by itself. `manual` is a skip the listener
+    /// asked for, blended instead of cut.
+    func handOffToStandby(manual: Bool)
+    /// A manual crossfade could not be prepared (the incoming track failed to open, or never
+    /// became ready): the host falls back to loading it plainly, as a skip always did.
+    func manualCrossfadeFailed(itemID: String)
     /// Empties a deck and resets its volume, rate and filter.
     func retire(_ deck: TransitionDeck)
     func setRate(_ rate: Float, on deck: TransitionDeck)
@@ -61,6 +65,7 @@ protocol CrossfadeHost: AnyObject {
 extension CrossfadeHost {
     // Hosts without an automatically advancing queue need no end-of-track reservation.
     func smartFadePlanned(_ planned: Bool) {}
+    func manualCrossfadeFailed(itemID: String) {}
 }
 
 /// A real crossfade: two tracks audible at once, the outgoing one falling as the incoming one rises
@@ -84,8 +89,11 @@ extension CrossfadeHost {
 ///
 /// ## Rules
 ///
-/// - Crossfade is a property of tracks *running out*. A skip or a seek drops any blend in flight:
-///   the point of pressing next is to stop hearing the current track.
+/// - Crossfade is a property of tracks *running out*. A seek drops any blend in flight. A skip
+///   usually cuts, but the listener can ask for it to blend instead (``beginManualCrossfade``):
+///   the incoming track is prepared on the standby deck — only its starting buffer, the rest
+///   keeps loading as it plays — while the current track keeps sounding, and the blend starts
+///   the moment it is ready. A target that cannot be prepared falls back to a plain load.
 /// - A pause parks the fade where it stands, because progress is read off the incoming track's
 ///   position rather than a clock, and the other deck follows the session's play/pause every tick.
 /// - The fade is capped at a third of either track, so a long crossfade into a short track tightens
@@ -116,6 +124,9 @@ final class CrossfadeController {
     /// Longest a transition waits on an incoming track that won't become ready; past this the queue
     /// moves on plainly — a missed crossfade rather than a broken one.
     static let armTimeout: TimeInterval = 12
+    /// A manual skip is waiting on its target with the listener's finger still warm: past
+    /// this, loading it plainly (with its retry path) beats preparing any longer.
+    static let manualArmTimeout: TimeInterval = 8
     /// Automix's overlap before analysis lands, when the listener has no crossfade length set.
     static let defaultSmartFallback: TimeInterval = 6
     /// Where ``startLatency`` starts before anything has been measured: what an `AVPlayer` with a
@@ -148,6 +159,10 @@ final class CrossfadeController {
     /// Which setting armed this transition, so switching the *other* one off isn't read as the fade
     /// being turned off (an Automix transition normally runs with the crossfade length at zero).
     private var smart = false
+    /// A skip the listener asked to blend: the target is explicit (it need not be what follows
+    /// in the queue — "previous" blends backwards too), and the fade starts as soon as the
+    /// incoming track is ready rather than at a point in the outgoing track.
+    private(set) var manual = false
     private var armedItemID: String?
     private var armDeadline: TimeInterval = 0
     private var bailStartedAt: TimeInterval = 0
@@ -196,6 +211,49 @@ final class CrossfadeController {
 
     // MARK: - Entry points
 
+    /// The item a manual crossfade is preparing or blending into, if any.
+    var manualItemID: String? { manual && phase != .idle ? armedItemID : nil }
+
+    /// Blends into `item` now, at the listener's request: prepare it on the standby deck as fast
+    /// as it opens (its starting buffer is enough — the rest loads while it plays) and start the
+    /// fade the moment it is ready, the current track sounding throughout. Pressing next again
+    /// while one is preparing re-targets it (the last target wins); pressing it mid-blend
+    /// completes that blend at once and prepares the new target from the track now playing.
+    /// Returns false when there is nothing to blend from, and the caller cuts as usual.
+    @discardableResult
+    func beginManualCrossfade(to item: PlayableItem, fade: TimeInterval) -> Bool {
+        guard fade > 0, host.activeTransitionDeck.isPlaying else { return false }
+        switch phase {
+        case .idle, .arming:
+            break
+        case .fading, .bailing:
+            // The incoming track is already the session; finish taking the outgoing one away
+            // and blend onwards from it.
+            finish()
+        case .sleepFade:
+            return false
+        }
+        guard host.activeTransitionDeck.isPlaying else { return false }
+        // Capped by what is left of the outgoing track, so a skip near its end tightens the
+        // blend instead of snapping the incoming track to full volume when it runs out.
+        var overlap = fade
+        if let end = host.transitionCurrentEnd, end > 0 {
+            overlap = min(overlap, max(end - host.activeTransitionDeck.position, 0))
+        }
+        guard overlap > 0.05 else { return false }
+        // endTime 0: the fade point is already here, so arming waits only on readiness.
+        begin(TransitionSpec(startTime: -overlap, overlap: overlap), smart: false, manual: true, incoming: item)
+        return phase == .arming
+    }
+
+    /// The listener took the manual blend back (paused, sought, switched it off): drop it while
+    /// it is still only preparing. A blend already sounding finishes instead of snapping.
+    func cancelManualCrossfade() {
+        guard manual else { return }
+        if phase == .arming { bail() }
+        else if phase == .fading || phase == .bailing { finish() }
+    }
+
     /// A skip the listener asked for: drop any blend in flight and get out of the way. Called
     /// before the skip is carried out, so the outgoing track is already on its way down.
     func onSkipRequested() {
@@ -215,18 +273,31 @@ final class CrossfadeController {
     /// What follows the current item changed. A transition armed for the old next item is loading
     /// the wrong track now; once handed off, the queue beyond the incoming track is irrelevant.
     func onUpcomingChanged(to id: String?) {
-        if phase == .arming, id != armedItemID { bail() }
+        // A manual target is the listener's explicit choice; what the queue would play after
+        // the current track is beside the point.
+        if phase == .arming, !manual, id != armedItemID { bail() }
     }
 
     /// The session deck moved on by itself while a transition was being armed: the standby never
     /// got ready in time and the queue went on plainly.
     func onActiveAdvanced() {
-        if phase == .arming { bail() }
+        guard phase == .arming else { return }
+        if manual { failManual() } else { bail() }
     }
 
     /// Loading the incoming track failed; there is nothing to fade up.
     func onArmFailed(itemID: String) {
-        if phase == .arming, armedItemID == itemID { bail() }
+        guard phase == .arming, armedItemID == itemID else { return }
+        if manual { failManual() } else { bail() }
+    }
+
+    /// A manual blend that cannot be prepared: hand the target back so the host loads it
+    /// plainly — the skip still happens, with its usual retry and error path, and the current
+    /// track never stopped sounding in the meantime.
+    private func failManual() {
+        guard manual, let itemID = armedItemID else { return bail() }
+        bail()
+        host.manualCrossfadeFailed(itemID: itemID)
     }
 
     /// The sleep timer is gone — spent by the track ending before the fade-out did, or turned off.
@@ -376,19 +447,20 @@ final class CrossfadeController {
 
     /// Loads the standby with the incoming track at the cue, silent. Nothing is committed: a skip,
     /// a queue edit or a pause during arming costs only the standby's decoder.
-    private func begin(_ spec: TransitionSpec, smart: Bool, incoming item: PlayableItem) {
+    private func begin(_ spec: TransitionSpec, smart: Bool, manual: Bool = false, incoming item: PlayableItem) {
         let out = host.activeTransitionDeck
         let into = host.standbyTransitionDeck
         guard out !== into else { return }
         self.spec = spec
         self.smart = smart
+        self.manual = manual
         armedItemID = item.id
-        armDeadline = host.now + Self.armTimeout
+        armDeadline = host.now + (manual ? Self.manualArmTimeout : Self.armTimeout)
         handedOff = false
         outgoing = out
         incoming = into
         PlaybackLog.debug(
-            "arm \(smart ? "smart" : "standard") fade=\(spec.overlap)s start=\(spec.startTime)s cue=\(spec.incomingCueTime)s rate=\(spec.incomingRate) at=\(out.position)s",
+            "arm \(manual ? "manual" : smart ? "smart" : "standard") fade=\(spec.overlap)s start=\(spec.startTime)s cue=\(spec.incomingCueTime)s rate=\(spec.incomingRate) at=\(out.position)s",
             about: item.trackID
         )
         phase = .arming
@@ -405,7 +477,12 @@ final class CrossfadeController {
         // open against a stopped player is worse than arming again on resume.
         guard out.playWhenReady else { return bail() }
         let ready = into.isReadyToPlay
-        if host.now > armDeadline, !ready { return bail() }
+        if host.now > armDeadline, !ready {
+            // A natural transition just misses its moment; a manual one still owes the
+            // listener the skip, loaded plainly.
+            if manual { failManual() } else { bail() }
+            return
+        }
         // Early by the start latency, converted to the outgoing track's own time.
         let lead = startLatency * Double(max(host.playbackSpeed, 0))
         let atFadePoint = spec.endTime <= 0 || spec.endTime - out.position <= spec.overlap + lead
@@ -419,6 +496,11 @@ final class CrossfadeController {
         into.volume = spec.incomingGain.gain(at: 0)
         fadeCue = into.position
         fadeSpan = spec.overlap
+        if manual, let out = outgoing, let end = out.knownDuration, end > 0 {
+            // Preparing may have eaten most of what was left of the outgoing track when the
+            // listener pressed skip; tighten to what remains now, not what remained then.
+            fadeSpan = min(fadeSpan, max(end - out.position, 0.05))
+        }
         into.playWhenReady = true
         fadeStartedAt = host.now
         latencyMeasured = false
@@ -427,7 +509,7 @@ final class CrossfadeController {
         // track, and that answer arriving while this still read as arming would bail the very
         // transition it completes — snapping the incoming track to full volume for a tick.
         phase = .fading
-        host.handOffToStandby()
+        host.handOffToStandby(manual: manual)
         host.mixInProgressChanged(smart && spec.isRealMix)
         // The queue has moved on, so a window drawn on the old track's scrubber is stale.
         host.transitionWindowChanged(nil)
@@ -571,6 +653,7 @@ final class CrossfadeController {
         incoming = nil
         handedOff = false
         armedItemID = nil
+        manual = false
         phase = .idle
         host.transitionStateChanged(isTransitioning: false)
     }
@@ -578,6 +661,10 @@ final class CrossfadeController {
     /// Still a next track, and still switched on by whichever setting armed this one.
     private func stillWorthFading() -> Bool {
         let stillOn = smart ? host.automixActive : host.crossfadeSeconds > 0
-        return stillOn && host.transitionUpcomingItem?.id == armedItemID
+        // A party joined (or a swap started) while preparing suspends the blend; a sleep
+        // timer armed for this track's end means there is no next track to blend into.
+        guard stillOn, !host.transitionsSuspended, !(manual && host.sleepsAfterCurrentTrack) else { return false }
+        // A manual target stands on the listener's say-so, not on the queue's next row.
+        return manual || host.transitionUpcomingItem?.id == armedItemID
     }
 }

@@ -249,7 +249,7 @@ extension AudioPlayerEngine {
             artwork.forgetFailure()
         }
         recovery.itemBecameCurrent(item.id)
-        if reason == .crossfade {
+        if reason == .crossfade || reason == .manualCrossfade {
             // A crossfaded track has been audible since before it was current, so "playing" never
             // flips for it; without this it would look like a track that never started.
             recovery.itemBecameAudible(item.id)

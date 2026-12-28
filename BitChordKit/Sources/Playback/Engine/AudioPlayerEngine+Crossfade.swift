@@ -53,7 +53,7 @@ extension AudioPlayerEngine: CrossfadeHost {
         }
     }
 
-    func handOffToStandby() {
+    func handOffToStandby(manual: Bool) {
         let outgoing = active
         let incoming = standby
         active = incoming
@@ -66,8 +66,13 @@ extension AudioPlayerEngine: CrossfadeHost {
         updateAdvancePolicy()
         guard let entry = incoming.current else { return }
         PlaybackLog.debug("handoff at cue=\(incoming.position)s out=\(outgoing.position)s", about: entry.item.trackID)
-        itemBecameCurrent(entry.item, reason: .crossfade)
+        itemBecameCurrent(entry.item, reason: manual ? .manualCrossfade : .crossfade)
         entryBecameCurrent(entry)
+    }
+
+    func manualCrossfadeFailed(itemID: String) {
+        PlaybackLog.warning("manual crossfade into \(itemID) could not be prepared; loading it plainly")
+        onManualCrossfadeFailed?(itemID)
     }
 
     func retire(_ deck: TransitionDeck) {

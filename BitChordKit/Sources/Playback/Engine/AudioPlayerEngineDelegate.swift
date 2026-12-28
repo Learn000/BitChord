@@ -9,6 +9,9 @@ public enum ItemChangeReason: Hashable, Sendable {
     /// The previous item crossfaded into this one. Reported as the incoming track becomes audible,
     /// not when the blend finishes, so metadata and the queue flip with the sound.
     case crossfade
+    /// The listener skipped, and the skip blended into this item instead of cutting to it.
+    /// Reported as it becomes audible, like ``crossfade`` — but it is a skip, not a listen.
+    case manualCrossfade
     /// The same item started over (the app returned it as its own successor: repeat-one).
     case repeated
     /// The previous item could not be played and the engine moved past it.
@@ -19,7 +22,7 @@ public enum ItemChangeReason: Hashable, Sendable {
     public var previousEnded: Bool {
         switch self {
         case .ended, .crossfade, .repeated: return true
-        case .requested, .skippedUnplayable: return false
+        case .requested, .manualCrossfade, .skippedUnplayable: return false
         }
     }
 }

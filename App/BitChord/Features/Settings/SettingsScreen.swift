@@ -272,7 +272,7 @@ struct SettingsScreen: View {
     // MARK: - Rows
 
     private static let audioEffects: Set<SettingsRowID> = [
-        .loudnessNormalization, .loudnessOffOnSpeaker, .crossfade, .automix,
+        .loudnessNormalization, .loudnessOffOnSpeaker, .crossfade, .manualCrossfade, .automix,
         .automixPerformance, .skipSilence, .spatialAudio, .equalizer
     ]
 
@@ -416,6 +416,10 @@ struct SettingsScreen: View {
                                                    set: { settings.crossfadeSeconds = Int($0.rounded()) }),
                               range: Double(AppSettings.crossfadeRange.lowerBound)...Double(AppSettings.crossfadeRange.upperBound),
                               step: 1)
+        case .manualCrossfade:
+            SettingsToggleRow(symbol: "forward.fill", title: L10n.manualCrossfade,
+                              subtitle: L10n.manualCrossfadeSubtitle,
+                              isOn: $settings.manualCrossfadeEnabled)
         case .automix:
             SettingsToggleRow(symbol: "sparkles", title: L10n.automix,
                               subtitle: settings.smartFadeEnabled ? L10n.automixEnabledSubtitle : L10n.automixDisabledSubtitle,

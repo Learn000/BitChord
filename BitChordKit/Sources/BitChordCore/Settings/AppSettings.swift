@@ -153,8 +153,16 @@ public final class AppSettings {
         didSet { write(.pureAudio, pureAudio) }
     }
 
+    /// Experimental (our fork): a manual skip blends into the next track over the crossfade
+    /// length instead of cutting, preparing it while the current track keeps sounding. On by
+    /// default so it can be tried at once; off restores the plain cut exactly.
+    public var manualCrossfadeEnabled: Bool = true {
+        didSet { write(.manualCrossfadeEnabled, manualCrossfadeEnabled) }
+    }
+
     public var effectiveAutomix: Bool { !pureAudio && smartFadeEnabled }
     public var effectiveCrossfadeSeconds: Int { pureAudio ? 0 : crossfadeSeconds }
+    public var effectiveManualCrossfade: Bool { manualCrossfadeEnabled && effectiveCrossfadeSeconds > 0 }
     public var effectivePlaybackSpeed: Float { pureAudio ? 1 : playbackSpeed }
 
     /// Automix: let the analyser pick each transition's timing and length. ``crossfadeSeconds`` is
@@ -1303,6 +1311,7 @@ public final class AppSettings {
         autoSyncPlaylists = readBool(.autoSyncPlaylists, default: false)
 
         crossfadeSeconds = readInt(.crossfadeSeconds, default: 0)
+        manualCrossfadeEnabled = readBool(.manualCrossfadeEnabled, default: true)
         pureAudio = readBool(.pureAudio, default: false)
         smartFadeEnabled = readBool(.smartFadeEnabled, default: false)
         automixPerformanceMode = readEnum(.automixPerformanceMode, default: .balanced)

@@ -599,3 +599,146 @@ final class AutomixExecutionTests: XCTestCase {
         XCTAssertEqual(controller.phase, .sleepFade)
     }
 }
+
+@MainActor
+final class ManualCrossfadeTests: XCTestCase {
+    /// A skip blends backwards too: the target need not be what the queue would play next,
+    /// and the fade starts as soon as it is ready, mid-track.
+    func testManualCrossfadePreparesThenBlendsAsSoonAsReady() {
+        let host = FakeCrossfadeHost.playing()
+        let controller = CrossfadeController(host: host)
+        host.deckA.position = 10
+        XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("zero", duration: 30), fade: 6))
+        XCTAssertEqual(controller.phase, .arming)
+        XCTAssertEqual(host.armed.last?.item.id, "zero")
+        XCTAssertEqual(host.deckA.volume, 1, "the current track keeps sounding while the target prepares")
+
+        controller.tick()
+        XCTAssertEqual(controller.phase, .arming, "not ready yet: still preparing, no cut, no silence")
+        host.deckB.isReadyToPlay = true
+        controller.tick()
+        XCTAssertEqual(controller.phase, .fading)
+        XCTAssertEqual(host.manualHandoffs, 1)
+        XCTAssertTrue(host.active === host.deckB)
+
+        host.deckB.position = 3
+        controller.tick()
+        let half = equalPower(0.5)
+        XCTAssertEqual(host.deckB.volume, half.rise, accuracy: 0.001)
+        XCTAssertEqual(host.deckA.volume, half.fall, accuracy: 0.001)
+        host.deckB.position = 6
+        controller.tick()
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(host.deckB.volume, 1)
+    }
+
+    func testRepeatedPressesRetargetAndTheLastTargetWins() {
+        let host = FakeCrossfadeHost.playing()
+        let controller = CrossfadeController(host: host)
+        host.deckA.position = 10
+        XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("two", duration: 30), fade: 6))
+        XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("three", duration: 30), fade: 6))
+        XCTAssertEqual(controller.manualItemID, "three")
+        host.deckB.isReadyToPlay = true
+        controller.tick()
+        XCTAssertEqual(host.current?.id, "three")
+        XCTAssertTrue(host.manualFailures.isEmpty)
+    }
+
+    func testPressingAgainMidBlendCompletesItAndPreparesTheNext() {
+        let host = FakeCrossfadeHost.playing()
+        let controller = CrossfadeController(host: host)
+        host.deckA.position = 10
+        XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("two", duration: 30), fade: 6))
+        host.deckB.isReadyToPlay = true
+        controller.tick()
+        XCTAssertEqual(controller.phase, .fading)
+        host.deckB.position = 2
+        controller.tick()
+
+        XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("three", duration: 30), fade: 6))
+        XCTAssertEqual(controller.phase, .arming)
+        XCTAssertEqual(host.deckB.volume, 1, "the blend in flight completes instead of snapping mid-gain")
+        XCTAssertEqual(host.manualItemID, "three")
+    }
+
+    func testAPreparationFailureHandsTheTargetBackForAPlainLoad() {
+        let host = FakeCrossfadeHost.playing()
+        let controller = CrossfadeController(host: host)
+        host.deckA.position = 10
+        XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("two", duration: 30), fade: 6))
+        controller.onArmFailed(itemID: "two")
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(host.manualFailures, ["two"])
+        XCTAssertEqual(host.deckA.volume, 1, "the current track never stopped")
+        XCTAssertEqual(host.handoffs, 0)
+    }
+
+    func testAPreparationTimeoutHandsTheTargetBackForAPlainLoad() {
+        let host = FakeCrossfadeHost.playing()
+        let controller = CrossfadeController(host: host)
+        host.deckA.position = 10
+        XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("two", duration: 30), fade: 6))
+        host.now += CrossfadeController.armTimeout + 0.1
+        controller.tick()
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(host.manualFailures, ["two"])
+    }
+
+    func testCancellingWhilePreparingDropsItWithoutAFailure() {
+        let host = FakeCrossfadeHost.playing()
+        let controller = CrossfadeController(host: host)
+        host.deckA.position = 10
+        XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("two", duration: 30), fade: 6))
+        controller.cancelManualCrossfade()
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertTrue(host.manualFailures.isEmpty)
+        XCTAssertEqual(host.deckA.volume, 1)
+    }
+
+    func testTheQueueMovingOnDoesNotBailAManualTarget() {
+        let host = FakeCrossfadeHost.playing()
+        let controller = CrossfadeController(host: host)
+        host.deckA.position = 10
+        XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("zero", duration: 30), fade: 6))
+        controller.onUpcomingChanged(to: "something-else")
+        controller.tick()
+        XCTAssertEqual(controller.phase, .arming)
+    }
+
+    func testTheFadeTightensToWhatIsLeftOfTheOutgoingTrack() {
+        let host = FakeCrossfadeHost.playing()
+        let controller = CrossfadeController(host: host)
+        host.deckA.position = 28
+        XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("two", duration: 30), fade: 6))
+        XCTAssertEqual(controller.currentSpec?.overlap, 2)
+    }
+}
+
+@MainActor
+final class ManualCrossfadeRecoveryTests: XCTestCase {
+    func testTheTrackEndingWhilePreparingHandsTheTargetBack() {
+        let host = FakeCrossfadeHost.playing()
+        let controller = CrossfadeController(host: host)
+        host.deckA.position = 10
+        XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("two", duration: 30), fade: 6))
+        controller.onActiveAdvanced()
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(host.manualFailures, ["two"])
+    }
+
+    func testPreparingEatingTheOutgoingEndTightensTheFade() {
+        let host = FakeCrossfadeHost.playing()
+        let controller = CrossfadeController(host: host)
+        host.deckA.position = 10
+        XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("two", duration: 30), fade: 6))
+        host.deckA.position = 28
+        host.deckB.isReadyToPlay = true
+        controller.tick()
+        XCTAssertEqual(controller.phase, .fading)
+        host.deckB.position = 1
+        controller.tick()
+        XCTAssertEqual(host.deckB.volume, equalPower(0.5).rise, accuracy: 0.001,
+                       "two seconds were left, so one second in is halfway, not a sixth")
+    }
+}

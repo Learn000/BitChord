@@ -230,6 +230,9 @@ public final class AudioPlayerEngine {
     @ObservationIgnored public weak var transitionPlanner: TransitionPlanning?
     /// Called when an item fails, to get a fresh source for it (see ``RecoveryReason``).
     @ObservationIgnored public var sourceRecovery: PlaybackSourceRecovery?
+    /// A manual crossfade's target could not be prepared; the app loads it plainly instead,
+    /// so the skip still happens with its usual retry and error path.
+    @ObservationIgnored public var onManualCrossfadeFailed: ((String) -> Void)?
     /// Told of every audio-session event after the engine has acted on it, so a host that follows
     /// something else (Listen Together) can tell a pause the user asked for from one the system did.
     @ObservationIgnored public var onAudioSessionEvent: ((AudioSessionEvent) -> Void)?
@@ -566,6 +569,32 @@ public final class AudioPlayerEngine {
         guard let next = upcomingItem else { return false }
         load(next)
         return true
+    }
+
+    /// Blends into `item` at the listener's request instead of cutting to it, over the
+    /// configured crossfade length. The item is prepared on the standby deck as fast as it
+    /// opens — only its starting buffer gates the blend, the rest keeps loading while it
+    /// plays — and the current track keeps sounding until the fade starts. A target that
+    /// cannot be prepared is reported through ``onManualCrossfadeFailed`` for a plain load.
+    /// Returns false when a blend can't run (crossfade off, nothing playing, transitions
+    /// suspended, a swap owning the standby deck, sleep-after-this-track armed, or the
+    /// target is the track already playing); the caller then skips as usual.
+    @discardableResult
+    public func crossfadeTo(_ item: PlayableItem) -> Bool {
+        guard crossfadeDuration > 0, playWhenReady, isPlaying, !transitionsSuspended,
+              sleepTimer?.afterTrack != true, item.id != currentItem?.id else { return false }
+        let started = crossfade.beginManualCrossfade(to: item, fade: crossfadeDuration)
+        if started { syncBackgroundLoops() }
+        return started
+    }
+
+    /// The item a manual crossfade is preparing or blending into, if any.
+    public var manualCrossfadeItemID: String? { crossfade.manualItemID }
+
+    /// Takes back a manual crossfade still preparing (the listener paused, sought, or
+    /// switched the feature off). One already sounding finishes instead of snapping.
+    public func cancelManualCrossfade() {
+        crossfade.cancelManualCrossfade()
     }
 
     /// Whether "previous" should restart the current track rather than go back one.

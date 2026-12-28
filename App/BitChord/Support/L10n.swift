@@ -342,6 +342,10 @@ enum L10n {
     static var crossfade: String { tr("crossfade") }
     /// Blends one track into the next
     static var crossfadeSubtitle: String { tr("crossfade_subtitle") }
+    /// Crossfade on skip [experimental]
+    static var manualCrossfade: String { tr("manual_crossfade") }
+    /// Blending instead of cutting when you skip
+    static var manualCrossfadeSubtitle: String { tr("manual_crossfade_subtitle") }
     /// Current account
     static var currentAccount: String { tr("current_account") }
     /// Current profile
