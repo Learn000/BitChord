@@ -212,7 +212,7 @@ enum SettingsCatalog {
         if !v.automix {
             playback.append(row(.crossfade, L10n.crossfade, "fade", "gapless"))
         }
-        playback.append(row(.manualCrossfade, L10n.manualCrossfade, "skip", "next", "fade", "experimental", "beta"))
+        playback.append(row(.manualCrossfade, L10n.manualCrossfade, "skip", "next", "fade"))
         playback += [
             row(.automix, L10n.automix, "crossfade", "smart fade", "mix"),
             row(.automixPerformance, L10n.automixPerformance, "cpu", "battery"),

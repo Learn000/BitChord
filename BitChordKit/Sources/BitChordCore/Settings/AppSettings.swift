@@ -153,9 +153,10 @@ public final class AppSettings {
         didSet { write(.pureAudio, pureAudio) }
     }
 
-    /// Experimental (our fork): a manual skip blends into the next track over the crossfade
+    /// Our fork, permanent since 28.12.2026 (Yoel tested v18 on his phone: indicator shows
+    /// and it works excellently): a manual skip blends into the next track over the crossfade
     /// length instead of cutting, preparing it while the current track keeps sounding. On by
-    /// default so it can be tried at once; off restores the plain cut exactly.
+    /// default; off restores the plain cut exactly.
     public var manualCrossfadeEnabled: Bool = true {
         didSet { write(.manualCrossfadeEnabled, manualCrossfadeEnabled) }
     }

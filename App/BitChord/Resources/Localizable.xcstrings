@@ -9,13 +9,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Crossfade on skip [experimental]"
+            "value": "Crossfade on skip"
           }
         },
         "he": {
           "stringUnit": {
             "state": "translated",
-            "value": "התמזגות בהעברת שיר [ניסיוני]"
+            "value": "התמזגות בהעברת שיר"
           }
         }
       }
