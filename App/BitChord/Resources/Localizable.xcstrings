@@ -3,6 +3,40 @@
   "strings": {
     "%lld": {},
     "Explicit": {},
+    "manual_crossfade": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crossfade on skip [experimental]"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "התמזגות בהעברת שיר [ניסיוני]"
+          }
+        }
+      }
+    },
+    "manual_crossfade_subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blends instead of cutting when you skip, over the crossfade length above"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "מתמזג במקום לחתוך כשמעבירים שיר, באורך ההתמזגות שלמעלה"
+          }
+        }
+      }
+    },
     "music_haptics": {
       "extractionState": "manual",
       "localizations": {
