@@ -136,7 +136,7 @@ private struct SliderSheen: View {
 
 // MARK: - Scrubber
 
-/// The seek bar with a centered quality badge between elapsed time and remaining or total time.
+/// The seek bar with a centered quality badge between remaining or total time and elapsed time.
 /// Its own view: the position ticks four times a second and only this should redraw with it.
 struct PlayerScrubberView: View {
     let scrub: PlayerScrub
@@ -172,9 +172,9 @@ struct PlayerScrubberView: View {
             )
             ZStack {
                 HStack {
-                    Text(labels.elapsed)
-                    Spacer()
                     Text(duration > 0 ? trailing : "--:--")
+                    Spacer()
+                    Text(labels.elapsed)
                 }
                 .font(AppTheme.Typeface.styled(.caption, .medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.55))
