@@ -10,6 +10,8 @@ final class FakeYouTube: @unchecked Sendable {
     private var answers: [String: [StreamStubResponse]] = [:]
     /// googlevideo's answer by the URL's `c=`.
     private var media: [String: StreamStubResponse] = [:]
+    /// googlevideo's answer by itag, ahead of the per-client answer.
+    private var mediaByItag: [Int: StreamStubResponse] = [:]
     private var playerDelay: TimeInterval = 0
     var shell: StreamStubResponse = .text(StreamFixture.string("music_shell_signed_out.html"))
     let server = StreamStubServer()
@@ -38,6 +40,8 @@ final class FakeYouTube: @unchecked Sendable {
 
     func media(_ client: String, _ response: StreamStubResponse) { lock.withLock { media[client] = response } }
 
+    func media(itag: Int, _ response: StreamStubResponse) { lock.withLock { mediaByItag[itag] = response } }
+
     func delayPlayerAnswers(_ seconds: TimeInterval) { lock.withLock { playerDelay = seconds } }
 
     /// `player` requests, with the client each claimed to be.
@@ -61,7 +65,8 @@ final class FakeYouTube: @unchecked Sendable {
         let url = request.url
         if url.isGoogleVideo {
             let client = url.streamQueryValue("c") ?? ""
-            return lock.withLock { media[client] } ?? .audio(bytes: 64 * 1024)
+            let itag = url.streamQueryValue("itag").flatMap(Int.init)
+            return lock.withLock { itag.flatMap { mediaByItag[$0] } ?? media[client] } ?? .audio(bytes: 64 * 1024)
         }
         if url.path == "/youtubei/v1/player" {
             let delay = lock.withLock { playerDelay }

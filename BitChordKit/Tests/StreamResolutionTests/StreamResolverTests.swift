@@ -65,19 +65,33 @@ final class StreamResolverTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 3, "the walk slept through the embedded player's warm-up")
     }
 
-    /// A probe that never got an answer (here a 500) says nothing about the client, so it never
-    /// benches it, however many tracks in a row hit it.
-    func testUnreachableProbesDoNotBenchAClient() async throws {
+    /// A probe that never got an answer (here a 500) says nothing about the client: the URL
+    /// is played anyway rather than walking every client into the same silence, and the
+    /// client is never benched for it.
+    func testUnreachableProbesPlayAnywayAndDoNotBenchAClient() async throws {
         let youtube = FakeYouTube()
         youtube.media("VISIONOS", StreamStubResponse(status: 500))
         let resolver = youtube.resolver(catalog: [.visionOS, .androidVR])
         for id in ["aaaaaaaaaa1", "aaaaaaaaaa2", "aaaaaaaaaa3"] {
             let stream = try await resolver.resolve(id)
-            XCTAssertEqual(stream.profileId, "android_vr")
+            XCTAssertEqual(stream.profileId, "visionos")
         }
         youtube.media("VISIONOS", .audio(bytes: 64 * 1024))
         let stream = try await resolver.resolve("aaaaaaaaaa4")
         XCTAssertEqual(stream.profileId, "visionos", "VISIONOS was benched for timeouts")
+    }
+
+    /// The 31.12.2026 stall: every client's Opus URL served the first megabyte and 403'd
+    /// past it, so the track died at 59 s. The probe past the boundary must catch that on
+    /// first play and land on the AAC encoding that serves the whole file.
+    func testOpusRefusedPastFirstMegabyteFallsBackToAAC() async throws {
+        let youtube = FakeYouTube()
+        youtube.media(itag: 251, StreamStubResponse(status: 403, headers: ["Content-Type": "text/plain"]))
+        let stream = try await youtube.resolver().resolve(video)
+        XCTAssertEqual(stream.itag, 140, "refused Opus was handed out instead of the working AAC")
+        XCTAssertEqual(stream.profileId, "visionos", "AAC fallback should come from the same client")
+        let ranges = youtube.mediaRequests.compactMap { $0.header("Range") }
+        XCTAssertTrue(ranges.contains("bytes=1048576-2097151"), "probe never asked past the first megabyte: \(ranges)")
     }
 
     func testEveryURLRefusedIsARetryableFailure() async {

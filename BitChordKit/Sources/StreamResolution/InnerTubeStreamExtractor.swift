@@ -96,10 +96,12 @@ actor InnerTubeStreamExtractor {
     /// The first client in the catalog, not excluded or skipped, whose answer holds a usable
     /// format for `selection`.
     func extract(videoId: String, selection: StreamSelection, skip: Set<String>, preferAuthenticated: Bool = false,
-                 probe: StreamURLProbe? = nil, signedInDenied: Bool = false) async -> ExtractionOutcome {
+                 probe: StreamURLProbe? = nil, signedInDenied: Bool = false,
+                 prioritizeAccount: Bool = true) async -> ExtractionOutcome {
         var pending = Pending()
         return await extract(videoId: videoId, selection: selection, skip: skip, preferAuthenticated: preferAuthenticated,
-                             probe: probe, signedInDenied: signedInDenied, pending: &pending)
+                             probe: probe, signedInDenied: signedInDenied, prioritizeAccount: prioritizeAccount,
+                             pending: &pending)
     }
 
     /// Keep the other answer across probe failures, scoped to one playback or download walk.
@@ -108,7 +110,8 @@ actor InnerTubeStreamExtractor {
     }
 
     func extract(videoId: String, selection: StreamSelection, skip: Set<String>, preferAuthenticated: Bool,
-                 probe: StreamURLProbe?, signedInDenied: Bool, pending: inout Pending) async -> ExtractionOutcome {
+                 probe: StreamURLProbe?, signedInDenied: Bool, prioritizeAccount: Bool = true,
+                 pending: inout Pending) async -> ExtractionOutcome {
         let extractStarted = Date()
         streamLog.notice("timing extract start probe=\(probe != nil, privacy: .public) skip=\(skip.count, privacy: .public) preferAuth=\(preferAuthenticated, privacy: .public)")
         let authSession: StreamAuthSession? = probe != nil ? await auth?.streamAuthSession() : nil
@@ -133,7 +136,7 @@ actor InnerTubeStreamExtractor {
         streamLog.notice("timing queue ms=\(Int(Date().timeIntervalSince(extractStarted) * 1000), privacy: .public) first=\(queue.first?.id ?? "none", privacy: .public) sendsAuth=\(queue.first?.sendsAuth ?? false, privacy: .public) usesPoToken=\(queue.first?.usesPoToken ?? false, privacy: .public)")
         if probe != nil, preferAuthenticated, authSession != nil {
             queue = queue.filter { $0.sendsAuth } + queue.filter { !$0.sendsAuth }
-        } else if probe != nil, authSession != nil, skip.isEmpty, now() >= musicPriorityPausedUntil,
+        } else if prioritizeAccount, probe != nil, authSession != nil, skip.isEmpty, now() >= musicPriorityPausedUntil,
                   let music = queue.firstIndex(where: { $0.id == StreamClientProfile.webRemix.id && $0.sendsAuth }) {
             // Like Android, give the active Music account the first chance even without Premium.
             // Moving only an eligible entry preserves the cooldown and per-track exclusions.
@@ -141,7 +144,8 @@ actor InnerTubeStreamExtractor {
             queue.insert(profile, at: 0)
         }
         streamLog.notice("timing walk-order ms=\(Int(Date().timeIntervalSince(extractStarted) * 1000), privacy: .public) first=\(queue.first?.id ?? "none", privacy: .public) sendsAuth=\(queue.first?.sendsAuth ?? false, privacy: .public) usesPoToken=\(queue.first?.usesPoToken ?? false, privacy: .public) probe=\(probe != nil, privacy: .public)")
-        // Race only a probed retry lookup; first play walks the fastest client only, no race wait.
+        // Race the direct clients on a probed lookup, first play included; the backup only
+        // joins after 500 ms, so a fast first answer never waits for it.
         if skip.isEmpty, !preferAuthenticated, let probe, let first = queue.first,
            !first.usesPlayerScript || cipher != nil {
             let fallbackID = first.id == StreamClientProfile.visionOS.id
@@ -344,7 +348,7 @@ actor InnerTubeStreamExtractor {
             do {
                 var stream = try await makeStream(format, response: response, profile: profile, videoId: videoId)
                 stream.usedAccount = usedAccount
-                if let probe, racing || (candidates.count > 1 && format.itag == preferred.itag) {
+                if let probe, racing || candidates.count > 1 {
                     let probeStarted = Date()
                     streamLog.notice("timing probe-start client=\(profile.id, privacy: .public)")
                     stream.probeCheck = await probe.check(stream.url, headers: stream.headers, videoId: videoId)

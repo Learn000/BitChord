@@ -37,7 +37,7 @@ public actor StreamResolver {
         public var unplayableTTL: TimeInterval = 10 * 60
         /// A URL this close to its `expire` is not handed out again.
         public var expiryMargin: TimeInterval = 5 * 60
-        public var probeTimeout: TimeInterval = 6
+        public var probeTimeout: TimeInterval = 2.5
         public init() {}
     }
 
@@ -467,24 +467,26 @@ public actor StreamResolver {
         var retriedWithFreshVisitor = false
         streamLog.notice("timing resolve-start")
         for pass in 0..<(max(1, configuration.catalog.count) + 1) {
-            streamLog.notice("timing resolve-pass pass=\(pass, privacy: .public) skip=\(skip.count, privacy: .public) probe=\(pass > 0, privacy: .public)")
+            streamLog.notice("timing resolve-pass pass=\(pass, privacy: .public) skip=\(skip.count, privacy: .public) probe=true")
             try Task.checkCancellation()
             switch await extractor.extract(
                 videoId: videoId,
                 selection: selection,
                 skip: skip,
                 preferAuthenticated: configuration.preferAuthenticatedClients(),
-                probe: pass > 0 ? probe : nil, signedInDenied: checks.signedInDenied, pending: &pending
+                // Always probe past the 1 MiB auth boundary, first play included: v15 skipped
+                // it for speed and tracks died at ~59 s when every client's Opus URL hit the
+                // wall (31.12.2026 log). The probe is one 16 KB read past the boundary and a
+                // refusal answers at once; the slow part v15 avoided was account priority
+                // (cipher + PoToken mint first), so playback walks the direct clients first
+                // unless Premium routing was asked for.
+                probe: probe, signedInDenied: checks.signedInDenied,
+                prioritizeAccount: configuration.preferAuthenticatedClients(), pending: &pending
             ) {
             case .found(let found):
                 sawStream = true
-                streamLog.notice("timing resolve-found pass=\(pass, privacy: .public) profile=\(found.profileId, privacy: .public) verify=\(pass > 0, privacy: .public)")
-                let verdict: StreamURLProbe.Verdict
-                if pass == 0 {
-                    verdict = .ok
-                } else {
-                    verdict = try await verify(found, recording: &checks)
-                }
+                streamLog.notice("timing resolve-found pass=\(pass, privacy: .public) profile=\(found.profileId, privacy: .public) verify=true")
+                let verdict = try await verify(found, recording: &checks)
                 // The embedded player's URLs answer 403 for the first few seconds after they are
                 // minted, then serve the whole file (measured 2026-09-26: 403 at +2 s and +4 s, 206
                 // from +6 s). Rather than sleep through that on the play path, the walk asks the
@@ -501,10 +503,13 @@ public actor StreamResolver {
                     continue
                 }
                 let ms = Int(now().timeIntervalSince(started) * 1000)
-                if verdict == .ok {
-                    await extractor.noteProbe(profileId: found.profileId, ok: true)
+                // Unreachable is not refused: the probe got no answer worth interpreting
+                // (timeout, 5xx), so playing the URL beats walking every client into the
+                // same silence. Only an explicit refusal past the boundary moves the walk.
+                if verdict != .refused {
+                    if verdict == .ok { await extractor.noteProbe(profileId: found.profileId, ok: true) }
                     streamLog.notice("timing resolved \(videoId, privacy: .public) via \(found.profileId, privacy: .public) itag \(found.itag) @ \(found.kbps)kbps in \(ms)ms")
-                    TrackLog.d(Self.logCategory, "YouTube: \(found.profileId) itag \(found.itag) @ \(found.kbps) kbps, probed, in \(ms)ms", about: videoId)
+                    TrackLog.d(Self.logCategory, "YouTube: \(found.profileId) itag \(found.itag) @ \(found.kbps) kbps, \(verdict == .ok ? "probed" : "probe unreachable, playing anyway"), in \(ms)ms", about: videoId)
                     return found.resolved
                 }
                 streamLog.warning("\(found.profileId, privacy: .public) minted an unusable URL for \(videoId, privacy: .public): \(String(describing: verdict), privacy: .public)")
