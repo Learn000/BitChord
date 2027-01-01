@@ -76,6 +76,11 @@ public struct ResolvedStream: Codable, Hashable, Sendable {
     /// Which configured source instance answered, when a source did. Lets a second look during
     /// playback skip the source already serving the track.
     public var sourceConfigId: String?
+    /// Provider settings actually sent for this response, independent of the decoded format.
+    public var requestedAddonQuality: String?
+    public var requestedAddonAtmos: String?
+    public var addonAtmosRequested: Bool?
+    public var isAddonAtmosFallback: Bool { addonAtmosRequested == true && !format.isDolbyAtmos }
     /// Identifier declared by the provider for this specific audio rendition.
     public var isrc: String?
 
@@ -146,6 +151,9 @@ public struct ResolvedStream: Codable, Hashable, Sendable {
 /// on the download setting for a file being kept (``AppSettings/downloadStreamRequest``) — never on
 /// what was chosen an hour ago on a different network.
 public struct StreamRequest: Codable, Hashable, Sendable {
+    /// Inherited by resolver tasks, without changing persisted requests or cache identity.
+    @TaskLocal package static var isReadAhead = false
+
     /// The per-source ask (Android's `StreamRequest` sealed interface).
     public enum Tier: Codable, Hashable, Sendable {
         /// Bit-exact, whatever it costs. Sources that can't do it should say so rather than substitute.
