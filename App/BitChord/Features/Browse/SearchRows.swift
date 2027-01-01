@@ -78,6 +78,7 @@ struct TypeaheadSongRow: View {
             ArtworkImage(song: song, pixels: ArtworkSize.row)
                 .trackThumbnailFrame(isVideo: song.isVideo, height: 48)
                 .playingOverlay(isCurrent)
+                .blendPreparationOverlay(song.videoId)
             VStack(alignment: .leading, spacing: 2) {
                 ExplicitSongTitle(song: song, font: BrowseFont.title, color: isCurrent ? .accentColor : .primary)
                 Text(song.artist)
@@ -167,6 +168,7 @@ struct RecentSearchRow: View {
                 .trackThumbnailFrame(isVideo: entity.isVideo, height: 48)
                 .playingOverlay(entity.entityType == .track ? entity.id == player.currentSong?.videoId
                                 : entity.entityType != .artist && PlayingMatch.isParent(entity.id, of: player.currentSong))
+                .blendPreparationOverlay(entity.entityType == .track ? entity.id : nil)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entity.title)
                     .font(BrowseFont.title)
@@ -264,6 +266,7 @@ struct TopResultCard: View {
                 ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: 10)
                     .trackThumbnailFrame(isVideo: song.isVideo, height: 72)
                     .playingOverlay(isCurrent)
+                    .blendPreparationOverlay(song.videoId)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(song.title)
                         .font(BrowseFont.titleLarge)

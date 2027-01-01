@@ -119,6 +119,31 @@ extension View {
             if isCurrent { PlayingArtworkOverlay() }
         }
     }
+
+    /// The loading ring on the artwork of the song a blended selection is preparing,
+    /// wherever its row or card is — playlist, search, home, queue. One mechanism for
+    /// every row type, so no screen is left without the gesture.
+    func blendPreparationOverlay(_ videoId: String?) -> some View {
+        overlay {
+            BlendPreparationOverlay(videoId: videoId)
+        }
+    }
+}
+
+private struct BlendPreparationOverlay: View {
+    @Environment(PlayerController.self) private var player
+    let videoId: String?
+
+    var body: some View {
+        if let videoId, !videoId.isEmpty, player.blendPreparationVideoId == videoId {
+            ProgressView()
+                .controlSize(.small)
+                .padding(5)
+                .background(.black.opacity(0.52), in: Circle())
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
 }
 
 /// One track in a list: artwork (or a track number), title with the explicit badge, artist, and a
@@ -238,14 +263,7 @@ struct SongRow: View {
             ArtworkImage(song: song, pixels: ArtworkSize.row)
                 .trackThumbnailFrame(isVideo: song.isVideo, height: 48)
                 .playingOverlay(isCurrent)
-                .overlay {
-                    if player.blendPreparationVideoId == song.videoId {
-                        ProgressView()
-                            .controlSize(.small)
-                            .padding(5)
-                            .background(.black.opacity(0.52), in: Circle())
-                    }
-                }
+                .blendPreparationOverlay(song.videoId)
         }
     }
 }

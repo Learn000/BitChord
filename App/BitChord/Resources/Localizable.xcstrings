@@ -77004,6 +77004,12 @@
     "lyrics_plain_preview": {
       "extractionState": "manual",
       "localizations": {
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "מילים בלי תזמון"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",

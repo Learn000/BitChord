@@ -132,6 +132,7 @@ struct LibraryShelfCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
                 .playingOverlay(isCurrent)
+                .blendPreparationOverlay(item.videoId)
             HStack(spacing: 4) {
                 if isPinned {
                     Image(systemName: "pin.fill")

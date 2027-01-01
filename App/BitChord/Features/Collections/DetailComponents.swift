@@ -543,7 +543,9 @@ struct CollectionsSongRow: View {
     private func leading(isCurrent: Bool, isPlaying: Bool) -> some View {
         if let trackNumber {
             ZStack {
-                if isPlaying {
+                if player.blendPreparationVideoId == song.videoId {
+                    ProgressView().controlSize(.small)
+                } else if isPlaying {
                     PlayingBars()
                 } else {
                     Text("\(trackNumber)")
@@ -556,6 +558,7 @@ struct CollectionsSongRow: View {
             ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: AppTheme.artCorner)
                 .trackThumbnailFrame(isVideo: song.isVideo, height: 52)
                 .playingOverlay(isCurrent)
+                .blendPreparationOverlay(song.videoId)
         }
     }
 }
@@ -574,6 +577,7 @@ struct CompactSongRow: View {
             ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: 7)
                 .trackThumbnailFrame(isVideo: song.isVideo, height: 48)
                 .playingOverlay(isCurrent)
+                .blendPreparationOverlay(song.videoId)
             VStack(alignment: .leading, spacing: 0) {
                 ExplicitSongTitle(song: song, font: CollectionsType.title, color: isCurrent ? palette.accentColor : palette.onBackgroundColor)
                 Text(song.artist)
@@ -642,6 +646,7 @@ struct SuggestedSongRow: View {
             ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: AppTheme.artCorner)
                 .trackThumbnailFrame(isVideo: song.isVideo, height: 52)
                 .playingOverlay(isCurrent)
+                .blendPreparationOverlay(song.videoId)
             VStack(alignment: .leading, spacing: 2) {
                 ExplicitSongTitle(song: song, font: CollectionsType.title, color: isCurrent ? palette.accentColor : palette.onBackgroundColor)
                 Text(song.artist)
@@ -700,6 +705,7 @@ struct SectionCard: View {
                 }
                 .background(palette.elevatedColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .playingOverlay(isCurrent)
+                .blendPreparationOverlay(item.videoId)
             Text(item.title)
                 .font(CollectionsType.title)
                 .foregroundStyle(palette.onBackgroundColor)

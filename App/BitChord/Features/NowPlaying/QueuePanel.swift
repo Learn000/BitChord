@@ -404,6 +404,7 @@ private struct QueueRowView: View {
             ArtworkImage(song: row.song, pixels: ArtworkSize.row, cornerRadius: 6)
                 .trackThumbnailFrame(isVideo: row.song.isVideo, height: 44)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .blendPreparationOverlay(row.song.videoId)
             VStack(alignment: .leading, spacing: 2) {
                 ExplicitSongTitle(song: row.song, font: .body.weight(.semibold), color: .white.opacity(0.92))
                 Text(row.song.artist)

@@ -253,6 +253,7 @@ struct DownloadManagerRow: View {
                 }
             }
             .trackThumbnailFrame(isVideo: item.song.isVideo, height: 48)
+            .blendPreparationOverlay(item.song.videoId)
             .padding(.top, failed ? 2 : 0)
             .accessibilityHidden(true)
 

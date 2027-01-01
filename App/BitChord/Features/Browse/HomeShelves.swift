@@ -142,6 +142,7 @@ struct SpeedDialShelf: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
             .playingOverlay(isCurrent)
+            .blendPreparationOverlay(item.videoId)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(item.title)
             .accessibilityValue(isCurrent ? L10n.nowPlaying : item.subtitle)
@@ -199,6 +200,7 @@ struct HomeShelfCard: View {
         VStack(alignment: .leading, spacing: 0) {
             CroppedArtwork(raw: item.thumbnailUrl, pixels: ArtworkSize.card, width: width, height: height, cornerRadius: 12)
                 .playingOverlay(isCurrent)
+                .blendPreparationOverlay(item.videoId)
             Text(item.title)
                 .font(BrowseFont.title)
                 .foregroundStyle(.primary)
@@ -272,6 +274,7 @@ struct HeroCard: View {
             .overlay { ArtworkImage(item.thumbnailUrl, pixels: ArtworkSize.header, cornerRadius: 0) }
             .overlay(alignment: .bottomLeading) { caption }
             .playingOverlay(isCurrent)
+            .blendPreparationOverlay(item.videoId)
             .clipShape(shape)
             .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
             .contentShape(shape)
@@ -406,6 +409,7 @@ private struct RecentTrackRow: View {
             ArtworkImage(item.thumbnailUrl, pixels: ArtworkSize.row, cornerRadius: 7)
                 .trackThumbnailFrame(isVideo: item.isVideo, height: 48)
                 .playingOverlay(isCurrent)
+                .blendPreparationOverlay(item.videoId)
             VStack(alignment: .leading, spacing: 0) {
                 Text(item.title)
                     .font(BrowseFont.title)

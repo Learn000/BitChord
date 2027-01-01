@@ -250,7 +250,9 @@ struct LocalSongRow: View {
             // The same 52 pt the artwork would take, so a numbered list and an illustrated one share
             // a leading edge and a divider inset.
             ZStack {
-                if isCurrent && player.isPlaying {
+                if player.blendPreparationVideoId == song.videoId {
+                    ProgressView().controlSize(.small)
+                } else if isCurrent && player.isPlaying {
                     PlayingBars()
                 } else {
                     Text("\(trackNumber)")
@@ -263,6 +265,7 @@ struct LocalSongRow: View {
             LocalArtwork(song: song)
                 .frame(width: 52, height: 52)
                 .playingOverlay(isCurrent)
+                .blendPreparationOverlay(song.videoId)
         }
     }
 
@@ -318,6 +321,7 @@ struct LocalSongCard: View {
             LocalArtwork(song: song, pixels: ArtworkSize.card, cornerRadius: 12)
                 .aspectRatio(1, contentMode: .fit)
                 .playingOverlay(isCurrent)
+                .blendPreparationOverlay(song.videoId)
                 .overlay(alignment: .topTrailing) {
                     if selecting {
                         SongSelectionMark(selected: selected)
