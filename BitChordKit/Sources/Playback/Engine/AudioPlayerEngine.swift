@@ -252,6 +252,7 @@ public final class AudioPlayerEngine {
     /// A manual crossfade's target could not be prepared; the app loads it plainly instead,
     /// so the skip still happens with its usual retry and error path.
     @ObservationIgnored public var onManualCrossfadeFailed: ((String) -> Void)?
+    @ObservationIgnored public var onManualCrossfadeCancelled: ((String) -> Void)?
     /// Told of every audio-session event after the engine has acted on it, so a host that follows
     /// something else (Listen Together) can tell a pause the user asked for from one the system did.
     @ObservationIgnored public var onAudioSessionEvent: ((AudioSessionEvent) -> Void)?

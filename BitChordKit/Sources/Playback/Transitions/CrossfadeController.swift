@@ -51,6 +51,9 @@ protocol CrossfadeHost: AnyObject {
     /// A manual crossfade could not be prepared (the incoming track failed to open, or never
     /// became ready): the host falls back to loading it plainly, as a skip always did.
     func manualCrossfadeFailed(itemID: String)
+    /// A manual crossfade still preparing was abandoned (sleep timer, suspension, a
+    /// seek/skip/error): not a failure to fall back from, just no longer pending.
+    func manualCrossfadeCancelled(itemID: String)
     /// Empties a deck and resets its volume, rate and filter.
     func retire(_ deck: TransitionDeck)
     func setRate(_ rate: Float, on deck: TransitionDeck)
@@ -66,6 +69,7 @@ extension CrossfadeHost {
     // Hosts without an automatically advancing queue need no end-of-track reservation.
     func smartFadePlanned(_ planned: Bool) {}
     func manualCrossfadeFailed(itemID: String) {}
+    func manualCrossfadeCancelled(itemID: String) {}
 }
 
 /// A real crossfade: two tracks audible at once, the outgoing one falling as the incoming one rises
@@ -299,6 +303,7 @@ final class CrossfadeController {
     /// track never stopped sounding in the meantime.
     private func failManual() {
         guard manual, let itemID = armedItemID else { return bail() }
+        manual = false
         bail()
         host.manualCrossfadeFailed(itemID: itemID)
     }
@@ -624,6 +629,12 @@ final class CrossfadeController {
     private func bail() {
         guard phase != .idle, phase != .bailing else { return }
         PlaybackLog.debug("bail from \(phase)")
+        // A manual blend abandoned while preparing must not leave its owner waiting
+        // on a spinner for a target that will never arrive.
+        if manual, !handedOff, let armedItemID {
+            manual = false
+            host.manualCrossfadeCancelled(itemID: armedItemID)
+        }
         host.mixInProgressChanged(false)
         guard handedOff else { return finish() }
         // Glided open rather than snapped (the processor glides): a bail can catch a bass swap

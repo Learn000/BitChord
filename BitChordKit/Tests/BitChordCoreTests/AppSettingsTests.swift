@@ -40,6 +40,8 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(s.repeatMode, .off)
         XCTAssertFalse(s.swipeToPlayNext)
         XCTAssertFalse(s.dontRepeatSuggestions)
+        XCTAssertTrue(s.similarRadioEnabled, "more similar radio is on until turned off")
+        XCTAssertFalse(s.similarTempoEnabled, "similar tempo is off until turned on")
         XCTAssertFalse(s.preferMusicOnly)
         XCTAssertTrue(s.smartVersionAlignment)
         XCTAssertEqual(s.audioCacheLimitBytes, 512 * 1_024 * 1_024)
@@ -137,6 +139,8 @@ final class AppSettingsTests: XCTestCase {
         s.repeatMode = .all
         s.swipeToPlayNext = true
         s.dontRepeatSuggestions = true
+        s.similarRadioEnabled = false
+        s.similarTempoEnabled = true
         s.preferMusicOnly = true
         s.smartVersionAlignment = false
         s.audioCacheLimitBytes = 2 * 1_024 * 1_024 * 1_024
@@ -231,6 +235,8 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(r.repeatMode, .all)
         XCTAssertTrue(r.swipeToPlayNext)
         XCTAssertTrue(r.dontRepeatSuggestions)
+        XCTAssertFalse(r.similarRadioEnabled)
+        XCTAssertTrue(r.similarTempoEnabled)
         XCTAssertTrue(r.preferMusicOnly)
         XCTAssertFalse(r.smartVersionAlignment)
         XCTAssertEqual(r.audioCacheLimitBytes, 2 * 1_024 * 1_024 * 1_024)

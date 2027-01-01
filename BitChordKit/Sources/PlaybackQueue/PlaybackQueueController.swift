@@ -75,6 +75,9 @@ public final class PlaybackQueueController {
     private let partyStash: PartyPersonalQueueStash?
     private let autoplayLoader: AutoplayLoader?
     private let skipLearningStore: SkipLearningStore?
+    /// Stored tempo/energy profiles for "Similar tempo", supplied by the app from
+    /// analyses already on the device. Nil (or the setting off) sorts nothing.
+    @ObservationIgnored public var tempoProfileProvider: ((Song) -> TempoProfile?)?
 
     // Test seams.
     @ObservationIgnored var shuffler: QueueShuffle.Shuffler = QueueShuffle.randomShuffler
@@ -195,12 +198,15 @@ public final class PlaybackQueueController {
     /// right after the tapped track. In a party: only the tapped track, followed by the party's own
     /// manual queue; the list around it is not pushed on everyone else.
     @discardableResult
-    public func playFrom(_ songs: [Song], index: Int, source: QueueSource) -> QueueEditResult {
+    public func playFrom(_ songs: [Song], index: Int, source: QueueSource, selectedEntryId: String? = nil) -> QueueEditResult {
         playRequestGeneration += 1
         guard !controlsLocked else { return .refusedByHost }
         // Chosen by hand: wanted again, whatever an earlier quick skip said.
         if songs.indices.contains(index) { skipLearningStore?.forget(songs[index]) }
-        let fresh = songs.map(\.freshEntry)
+        var fresh = songs.map(\.freshEntry)
+        // A blended selection prepared the tapped track on the engine before the queue
+        // moved; keeping its entry id lets the queue land on the very item sounding.
+        if let selectedEntryId, fresh.indices.contains(index) { fresh[index].queueEntryId = selectedEntryId }
         if party.inParty {
             guard fresh.indices.contains(index) else { return .ignored }
             let timeline = QueueCoordinator.buildPartyPlaybackQueue(
@@ -223,23 +229,25 @@ public final class PlaybackQueueController {
     /// ``playFrom(_:index:source:)`` for entry points whose rows already carry their origin: the
     /// tapped row's source, else its album, else ``queueLabel``.
     @discardableResult
-    public func play(_ songs: [Song], index: Int) -> QueueEditResult {
+    public func play(_ songs: [Song], index: Int, selectedEntryId: String? = nil) -> QueueEditResult {
         let tapped = songs.indices.contains(index) ? songs[index] : nil
-        return playFrom(songs, index: index, source: .inferred(from: tapped, queueLabel: queueLabel))
+        return playFrom(songs, index: index, source: .inferred(from: tapped, queueLabel: queueLabel), selectedEntryId: selectedEntryId)
     }
 
     /// Plays a song picked on its own — a home card, a search hit, a shared link — as a one-off:
     /// it plays, the user's own queue follows, and AutoPlay carries on from it. Searching "Perfect"
     /// and tapping the top hit would otherwise queue twenty covers of the same song.
     @discardableResult
-    public func playSong(_ song: Song, source: QueueSource) -> QueueEditResult {
+    public func playSong(_ song: Song, source: QueueSource, selectedEntryId: String? = nil) -> QueueEditResult {
         playRequestGeneration += 1
         guard !controlsLocked else { return .refusedByHost }
         skipLearningStore?.forget(song)
+        var tapped = song.freshEntry
+        if let selectedEntryId { tapped.queueEntryId = selectedEntryId }
         let queue = QueueCoordinator.buildOneOffQueue(
             currentTimeline: state.songs,
             currentIndex: state.currentIndex,
-            tappedSong: song.freshEntry,
+            tappedSong: tapped,
             source: source
         )
         return playSongs(queue, startIndex: 0)
@@ -285,6 +293,12 @@ public final class PlaybackQueueController {
         settings.shuffleEnabled = enabled
     }
 
+    /// A blended pick/skip is now the listener's latest word: a radio still loading
+    /// from before it must not install over it when it lands.
+    public func invalidatePendingRadioStart() {
+        playRequestGeneration += 1
+    }
+
     // MARK: - Stations
 
     /// "Start radio" from a song's menu: replaces the queue with YouTube Music's radio for `song`.
@@ -310,7 +324,7 @@ public final class PlaybackQueueController {
 
         let related: [Song]
         do {
-            related = try await autoplayLoader.loadTracks(existing: [seed], seedSong: seed, limit: AutoplayLoader.initialStationTracks, skipLearning: effectiveSkipLearning)
+            related = try await autoplayLoader.loadTracks(existing: [seed], seedSong: seed, limit: AutoplayLoader.initialStationTracks, skipLearning: effectiveSkipLearning, similarRadio: settings.similarRadioEnabled, tempoProfile: settings.similarTempoEnabled ? tempoProfileProvider : nil)
         } catch {
             DebugLog.w("PlaybackQueue", "radio for \(song.videoId) failed", error: error)
             return request == playRequestGeneration ? .failed : .superseded
@@ -320,7 +334,7 @@ public final class PlaybackQueueController {
         guard !controlsLocked else { return .refusedByHost }
 
         beginRadioQueue()
-        autoplayOriginalSeed = seed
+        autoplayOriginalSeed = settings.similarRadioEnabled ? seed : nil
         if let current = state.currentSong, current.videoId == song.videoId {
             onLocalIntent?()
             // The playing entry itself stays, so the track carries on where it is. Android can't
@@ -351,7 +365,7 @@ public final class PlaybackQueueController {
 
         let related: [Song]
         do {
-            related = try await autoplayLoader.loadTracks(existing: [seed], seedSong: seed, limit: AutoplayLoader.initialStationTracks, skipLearning: effectiveSkipLearning)
+            related = try await autoplayLoader.loadTracks(existing: [seed], seedSong: seed, limit: AutoplayLoader.initialStationTracks, skipLearning: effectiveSkipLearning, similarRadio: settings.similarRadioEnabled, tempoProfile: settings.similarTempoEnabled ? tempoProfileProvider : nil)
         } catch {
             TrackLog.w("PlaybackQueue", "station failed", error: error, about: current.videoId)
             return .failed
@@ -362,7 +376,7 @@ public final class PlaybackQueueController {
         guard !controlsLocked else { return .refusedByHost }
 
         beginRadioQueue()
-        autoplayOriginalSeed = seed
+        autoplayOriginalSeed = settings.similarRadioEnabled ? seed : nil
         var kept = active
         kept.radioName = seed.radioName
         commit([kept] + related, currentIndex: 0)
@@ -598,7 +612,7 @@ public final class PlaybackQueueController {
     /// listener's taste to learn from. Call before the skip moves the queue, with
     /// the engine's real position and play state.
     public func noteUserSkip(positionMs: Int64, isPlaying: Bool) {
-        guard !party.inParty, isPlaying,
+        guard settings.similarRadioEnabled, !party.inParty, isPlaying,
               positionMs >= SkipLearning.quickSkipMinimumMs,
               positionMs <= SkipLearning.quickSkipThresholdMs,
               let current = state.currentSong, current.fromAutoplay,
@@ -651,7 +665,7 @@ public final class PlaybackQueueController {
         // A dislike of a playing suggestion is the explicit form of a quick skip;
         // taking the dislike back forgets it again.
         if !party.inParty, let current = state.currentSong, current.videoId == videoId {
-            if previousStatus != .dislike, current.fromAutoplay {
+            if settings.similarRadioEnabled, previousStatus != .dislike, current.fromAutoplay {
                 // Explicit, unlike a quick skip's possible "not now": blocks at once.
                 skipLearningStore?.recordSkip(current, weight: SkipLearning.songSkipThreshold)
             } else if previousStatus == .dislike {
@@ -1078,7 +1092,10 @@ public final class PlaybackQueueController {
     /// The taste memory a load may use: none in a party, where the queue is
     /// everyone's and one listener's skips must not shape it.
     private var effectiveSkipLearning: SkipLearning {
-        party.inParty ? SkipLearning() : (skipLearningStore?.learning ?? SkipLearning())
+        // None in a party, and none while "More similar radio" is off: the plain
+        // radio neither learns from quick skips nor is shaped by them.
+        guard settings.similarRadioEnabled, !party.inParty else { return SkipLearning() }
+        return skipLearningStore?.learning ?? SkipLearning()
     }
 
     /// Tops the queue back up to ``AutoplayLoader/maxQueuedAutoplay`` suggestions ahead of the
@@ -1116,11 +1133,16 @@ public final class PlaybackQueueController {
         if isPlaylistContext(current) {
             guard let radioSeed = playlistRadioSeed(for: current) else { return }
             seedSong = radioSeed
-            if autoplayOriginalSeed?.videoId != seedSong.videoId {
-                autoplayOriginalSeed = seedSong
+            if settings.similarRadioEnabled {
+                if autoplayOriginalSeed?.videoId != seedSong.videoId {
+                    autoplayOriginalSeed = seedSong
+                    autoplayPlayedHistory = []
+                }
+            } else {
+                autoplayOriginalSeed = nil
                 autoplayPlayedHistory = []
             }
-        } else if current.fromAutoplay, let original = autoplayOriginalSeed {
+        } else if settings.similarRadioEnabled, current.fromAutoplay, let original = autoplayOriginalSeed {
             // AutoPlay's own track is playing: top up from the track the session started on,
             // not from this one, so similarity does not drift song by song.
             seedSong = original
@@ -1130,9 +1152,17 @@ public final class PlaybackQueueController {
             }
         } else {
             // A track the listener chose (or a context track) starts a new session seed.
+            // With "More similar radio" off this is also where an AutoPlay track lands:
+            // top-ups seed from the track now playing, as they did before, and the queue
+            // already built is left exactly as it stands.
             seedSong = current
-            if autoplayOriginalSeed?.videoId != current.videoId {
-                autoplayOriginalSeed = current
+            if settings.similarRadioEnabled {
+                if autoplayOriginalSeed?.videoId != current.videoId {
+                    autoplayOriginalSeed = current
+                    autoplayPlayedHistory = []
+                }
+            } else {
+                autoplayOriginalSeed = nil
                 autoplayPlayedHistory = []
             }
         }
@@ -1170,11 +1200,12 @@ public final class PlaybackQueueController {
         var emptyRefreshesRemaining = AutoplayPolicy.maxEmptyRefreshes
         while !Task.isCancelled {
             guard autoplayWanted(), autoplayLoadStillValid(for: current) else { return }
-            let existing = state.songs + autoplayPlayedHistory
+            let existing = state.songs
+                + (settings.similarRadioEnabled ? autoplayPlayedHistory : [])
                 + (settings.dontRepeatSuggestions ? sessionSongHistory : [])
             var resolved: [Song] = []
             do {
-                resolved = try await autoplayLoader.loadTracks(existing: existing, seedSong: seedSong, limit: remaining, skipLearning: effectiveSkipLearning)
+                resolved = try await autoplayLoader.loadTracks(existing: existing, seedSong: seedSong, limit: remaining, skipLearning: effectiveSkipLearning, similarRadio: settings.similarRadioEnabled, tempoProfile: settings.similarTempoEnabled ? tempoProfileProvider : nil)
             } catch {
                 TrackLog.w("PlaybackQueue", "autoplay failed", error: error, about: current.videoId)
             }

@@ -27,6 +27,90 @@ extension AutoplayRadioSource {
     public func youtubeSeed(for song: Song) async -> String? { song.isDeviceFile ? nil : song.videoId }
 }
 
+/// A track's measured tempo and sustained energy (0...1), from an analysis already
+/// stored on this device. PlaybackQueue does not depend on Automix, so the app
+/// supplies these; nothing here ever downloads or analyses a track to get one.
+public struct TempoProfile: Sendable, Equatable {
+    public var bpm: Double
+    public var energy: Double
+    public init(bpm: Double, energy: Double) {
+        self.bpm = bpm
+        self.energy = energy
+    }
+}
+
+/// "Similar tempo" (off by default): a soft re-ordering of one batch tier by closeness
+/// to the seed's BPM and energy. A track with no stored analysis falls back to its
+/// artist's average over the analysed tracks at hand, then to title words
+/// (remix/sped up against acoustic/piano/lofi/slowed/live/גרסה שקטה). Unknown is
+/// neutral — it sits between close and far, never punished for being unknown — and
+/// with no seed signal at all the order is left exactly as YouTube gave it.
+enum TempoSimilarity {
+    static func sorted(_ songs: [Song], seedSong: Song, pool: [Song],
+                       profile: (Song) -> TempoProfile?) -> [Song] {
+        var cache: [String: TempoProfile?] = [:]
+        func known(_ song: Song) -> TempoProfile? {
+            if let cached = cache[song.videoId] { return cached }
+            let value = profile(song).flatMap { $0.bpm > 0 && $0.bpm.isFinite ? $0 : nil }
+            cache.updateValue(value, forKey: song.videoId)
+            return value
+        }
+        // Artist averages over every analysed track at hand (seed, queue, candidates).
+        var byArtist: [String: [TempoProfile]] = [:]
+        for song in pool {
+            guard let value = known(song) else { continue }
+            for artist in QueueBuilder.artistSet(song.artist) { byArtist[artist, default: []].append(value) }
+        }
+        func effective(_ song: Song) -> TempoProfile? {
+            if let value = known(song) { return value }
+            let averages = QueueBuilder.artistSet(song.artist).compactMap { artist -> TempoProfile? in
+                guard let values = byArtist[artist], !values.isEmpty else { return nil }
+                return TempoProfile(bpm: values.map(\.bpm).reduce(0, +) / Double(values.count),
+                                    energy: values.map(\.energy).reduce(0, +) / Double(values.count))
+            }
+            guard !averages.isEmpty else { return nil }
+            return TempoProfile(bpm: averages.map(\.bpm).reduce(0, +) / Double(averages.count),
+                                energy: averages.map(\.energy).reduce(0, +) / Double(averages.count))
+        }
+        let seedProfile = effective(seedSong)
+        let seedClass = titleClass(seedSong)
+        guard seedProfile != nil || seedClass != nil else { return songs }
+        func score(_ song: Song) -> Double {
+            var value: Double
+            if let seedProfile, let candidate = effective(song) {
+                // Octave-folded BPM distance: 70 against 140 is the same pulse.
+                var ratio = candidate.bpm / seedProfile.bpm
+                while ratio > 1.414 { ratio /= 2 }
+                while ratio < 0.707 { ratio *= 2 }
+                value = abs(log2(ratio)) * 1.2 + abs(candidate.energy - seedProfile.energy) * 0.5
+            } else {
+                value = 0.32
+            }
+            switch (seedClass, titleClass(song)) {
+            case (.some(let seed), .some(let candidate)) where seed == candidate: value -= 0.08
+            case (.some, .some): value += 0.18
+            case (.none, .some): value += 0.05
+            default: break
+            }
+            return value
+        }
+        return songs.enumerated()
+            .sorted { (score($0.element), $0.offset) < (score($1.element), $1.offset) }
+            .map(\.element)
+    }
+
+    private enum TitleClass { case energetic, calm }
+
+    private static func titleClass(_ song: Song) -> TitleClass? {
+        let title = song.title.lowercased()
+        let energetic = ["remix", "sped up", "nightcore", "רמיקס"]
+        let calm = ["acoustic", "piano", "lofi", "lo-fi", "slowed", "live", "אקוסטי", "פסנתר", "גרסה שקטה", "שקטה"]
+        if energetic.contains(where: title.contains) { return .energetic }
+        if calm.contains(where: title.contains) { return .calm }
+        return nil
+    }
+}
+
 /// Loads, de-duplicates and tags AutoPlay batches and explicit stations.
 public struct AutoplayLoader: Sendable {
     /// Most AutoPlay-suggested tracks kept queued ahead of the current one at once.
@@ -63,10 +147,29 @@ public struct AutoplayLoader: Sendable {
         existing: [Song],
         seedSong: Song,
         limit: Int = maxQueuedAutoplay,
-        skipLearning: SkipLearning = SkipLearning()
+        skipLearning: SkipLearning = SkipLearning(),
+        similarRadio: Bool = true,
+        tempoProfile: ((Song) -> TempoProfile?)? = nil
     ) async throws -> [Song] {
         guard let seed = await source.youtubeSeed(for: seedSong) else { return [] }
         let related = try await source.radio(seedVideoId: seed)
+        // "More similar radio" off: the plain batch from before — YouTube's whole list
+        // in its own order, no head limit, no language preference, no skip learning.
+        // De-duplication and the artist caps in QueueBuilder still apply; they predate it.
+        guard similarRadio else {
+            let candidates = tempoProfile.map {
+                TempoSimilarity.sorted(related, seedSong: seedSong, pool: existing + related, profile: $0)
+            } ?? related
+            let picked = QueueBuilder.extend(existing: existing, candidates: candidates, limit: limit)
+            return picked.map { song in
+                var tagged = song
+                tagged.radioName = seedSong.radioName
+                tagged.playbackSource = seedSong.playbackSource
+                tagged.playbackSourceType = seedSong.playbackSourceType
+                tagged.playbackSourceId = seedSong.playbackSourceId
+                return tagged.asQueueEntry(.autoplay)
+            }
+        }
         // Head of the list first (see ``similarHeadCount(limit:)``); only when the head cannot
         // fill the batch — everything in it already queued, played, or capped out — does the
         // batch reach further down, so the queue never starves and nothing repeats while the
@@ -110,7 +213,12 @@ public struct AutoplayLoader: Sendable {
         }
         // Demoted artists go to the back of the whole batch, after every ordinary
         // tier; skipped songs only fill what nothing else could.
-        let tiers = ordinary + demoted + [skipped]
+        var tiers = ordinary + demoted + [skipped]
+        // Similar tempo only re-orders within each tier, so head/language/skip
+        // priorities stand; it never filters, so the batch cannot starve.
+        if let tempoProfile {
+            tiers = tiers.map { TempoSimilarity.sorted($0, seedSong: seedSong, pool: existing + related, profile: tempoProfile) }
+        }
         let demotedCaps = skipLearning.demotedArtistCaps(seedSong: seedSong)
         var picked: [Song] = []
         var artistCounts: [String: Int] = [:]

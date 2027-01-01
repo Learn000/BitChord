@@ -75,6 +75,10 @@ extension AudioPlayerEngine: CrossfadeHost {
         onManualCrossfadeFailed?(itemID)
     }
 
+    func manualCrossfadeCancelled(itemID: String) {
+        onManualCrossfadeCancelled?(itemID)
+    }
+
     func retire(_ deck: TransitionDeck) {
         guard let deck = deck as? PlaybackDeck else { return }
         if deck === standby { armTask?.cancel() }

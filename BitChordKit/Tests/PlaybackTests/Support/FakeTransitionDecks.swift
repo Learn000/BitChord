@@ -55,6 +55,7 @@ final class FakeCrossfadeHost: CrossfadeHost {
     var handoffs = 0
     var manualHandoffs = 0
     var manualFailures: [String] = []
+    var manualCancellations: [String] = []
     var sleepFadesFinished = 0
     var transitioning = false
     var mixInProgress = false
@@ -95,6 +96,10 @@ final class FakeCrossfadeHost: CrossfadeHost {
 
     func manualCrossfadeFailed(itemID: String) {
         manualFailures.append(itemID)
+    }
+
+    func manualCrossfadeCancelled(itemID: String) {
+        manualCancellations.append(itemID)
     }
 
     func retire(_ deck: TransitionDeck) {

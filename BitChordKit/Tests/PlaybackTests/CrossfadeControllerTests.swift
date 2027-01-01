@@ -659,7 +659,7 @@ final class ManualCrossfadeTests: XCTestCase {
         XCTAssertTrue(controller.beginManualCrossfade(to: FakeCrossfadeHost.item("three", duration: 30), fade: 6))
         XCTAssertEqual(controller.phase, .arming)
         XCTAssertEqual(host.deckB.volume, 1, "the blend in flight completes instead of snapping mid-gain")
-        XCTAssertEqual(host.manualItemID, "three")
+        XCTAssertEqual(controller.manualItemID, "three")
     }
 
     func testAPreparationFailureHandsTheTargetBackForAPlainLoad() {
@@ -737,6 +737,7 @@ final class ManualCrossfadeTests: XCTestCase {
         controller.cancelManualCrossfade()
         XCTAssertEqual(controller.phase, .idle)
         XCTAssertTrue(host.manualFailures.isEmpty)
+        XCTAssertEqual(host.manualCancellations, ["two"], "the owner is told the preparation is gone")
         XCTAssertEqual(host.deckA.volume, 1)
     }
 

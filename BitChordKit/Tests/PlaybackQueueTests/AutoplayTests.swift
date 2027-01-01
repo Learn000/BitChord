@@ -108,6 +108,53 @@ final class AutoplayLoaderTests: XCTestCase {
         XCTAssertEqual(filled.map(\.videoId), ["he1", "he2", "en1", "en2"], "then fills from the rest")
     }
 
+    /// "More similar radio" off is the plain batch from before: YouTube's list in its
+    /// own order — no same-script preference, and skip learning does not shape it.
+    func testSimilarRadioOffKeepsYouTubesOrderAndIgnoresSkipLearning() async throws {
+        let radio = FakeRadioSource()
+        radio.setStation("seed", [
+            Song(videoId: "en1", title: "English One", artist: "Singer A"),
+            Song(videoId: "he1", title: "שיר ראשון", artist: "זמר א"),
+            Song(videoId: "en2", title: "English Two", artist: "Singer B"),
+        ])
+        let seed = Song(videoId: "seed", title: "שיר מקורי", artist: "זמר מקורי")
+        var learning = SkipLearning()
+        learning.recordSkip(Song(videoId: "en1", title: "English One", artist: "Singer A"))
+        learning.recordSkip(Song(videoId: "en1", title: "English One", artist: "Singer A"))
+        let tracks = try await AutoplayLoader(source: radio)
+            .loadTracks(existing: [seed], seedSong: seed, limit: 2, skipLearning: learning, similarRadio: false)
+        XCTAssertEqual(tracks.map(\.videoId), ["en1", "he1"])
+    }
+
+    /// Similar tempo: close BPM/energy first, unknown in the middle (never punished),
+    /// far last; an unanalysed track borrows its artist's average, and a calm title
+    /// word counts against an energetic seed. No profile anywhere = YouTube's order.
+    func testSimilarTempoSoftSortsByClosenessAndLeavesUnknownNeutral() async throws {
+        let radio = FakeRadioSource()
+        radio.setStation("seed", [
+            Song(videoId: "far", title: "Far Song", artist: "Artist F"),
+            Song(videoId: "unknown", title: "Mystery Song", artist: "Artist U"),
+            Song(videoId: "close", title: "Close Song", artist: "Artist C"),
+            Song(videoId: "borrowed", title: "Borrowed Song", artist: "Artist C"),
+            Song(videoId: "calm", title: "Quiet Song (Acoustic)", artist: "Artist Q"),
+        ])
+        let seed = Song(videoId: "seed", title: "Seed Song (Remix)", artist: "Seed Artist")
+        let profiles: [String: TempoProfile] = [
+            "seed": TempoProfile(bpm: 120, energy: 0.8),
+            "far": TempoProfile(bpm: 80, energy: 0.3),
+            "close": TempoProfile(bpm: 122, energy: 0.78),
+        ]
+        let tracks = try await AutoplayLoader(source: radio).loadTracks(
+            existing: [seed], seedSong: seed, limit: 5, tempoProfile: { profiles[$0.videoId] })
+        XCTAssertEqual(tracks.map(\.videoId), ["close", "borrowed", "unknown", "calm", "far"])
+
+        let untouched = try await AutoplayLoader(source: radio).loadTracks(
+            existing: [seed], seedSong: Song(videoId: "seed", title: "Plain Seed", artist: "Seed Artist"),
+            limit: 5, tempoProfile: { _ in nil })
+        XCTAssertEqual(untouched.map(\.videoId), ["far", "unknown", "close", "borrowed", "calm"],
+                       "no seed signal: YouTube's order stands")
+    }
+
     func testAFailedRadioThrows() async {
         let radio = FakeRadioSource()
         radio.setFailure("seed")
@@ -179,6 +226,40 @@ final class AutoplayQueueTests: XCTestCase {
         controller.trackDidFinish()
         await controller.waitForAutoplay()
         XCTAssertEqual(radio.requests, ["now", "mine", "mine"], "and then stays on the new original")
+    }
+
+    /// With "More similar radio" off, top-ups seed from the track now playing again,
+    /// as they did before the original-seed behaviour.
+    func testSimilarRadioOffSeedsTopUpsFromThePlayingTrack() async {
+        let radio = FakeRadioSource()
+        radio.setStation("now", station("r", count: 15))
+        radio.setStation("r1", station("s", count: 10))
+        let (controller, settings) = makeController(radio: radio)
+        settings.similarRadioEnabled = false
+        controller.setItems([testSong("now")], startIndex: 0)
+        await controller.waitForAutoplay()
+        controller.trackDidFinish()
+        await controller.waitForAutoplay()
+        XCTAssertEqual(radio.requests, ["now", "r1"])
+        XCTAssertEqual(controller.state.upcomingIds.last, "s1")
+    }
+
+    /// Switching it off mid-session leaves the queue already built exactly as it
+    /// stands; only the next top-up changes, seeding from the playing track.
+    func testSwitchingSimilarRadioOffMidSessionLeavesTheQueueStanding() async {
+        let radio = FakeRadioSource()
+        radio.setStation("now", station("r", count: 15))
+        radio.setStation("r1", station("s", count: 10))
+        let (controller, settings) = makeController(radio: radio)
+        controller.setItems([testSong("now")], startIndex: 0)
+        await controller.waitForAutoplay()
+        let built = controller.state.ids
+        settings.similarRadioEnabled = false
+        XCTAssertEqual(controller.state.ids, built, "the existing queue is untouched")
+        controller.trackDidFinish()
+        await controller.waitForAutoplay()
+        XCTAssertEqual(radio.requests, ["now", "r1"], "the next top-up seeds from the playing track")
+        XCTAssertEqual(controller.state.upcomingIds, (2...10).map { "r\($0)" } + ["s1"])
     }
 
     func testNothingIsLoadedWhileTenAreAlreadyQueued() async {
