@@ -37,6 +37,74 @@
         }
       }
     },
+    "similar_radio": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More similar radio"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "רדיו דומה יותר"
+          }
+        }
+      }
+    },
+    "similar_radio_subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radio and AutoPlay stay close to the track you started from, in the same language, and learn from quick skips"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "רדיו והמשך הפעלה נשארים קרובים לשיר שהתחלת ממנו, באותה שפה, ולומדים מדילוגים מהירים"
+          }
+        }
+      }
+    },
+    "similar_tempo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Similar tempo"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "קצב דומה"
+          }
+        }
+      }
+    },
+    "similar_tempo_subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radio and AutoPlay prefer songs with a similar tempo and energy, from analyses already on this device"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "רדיו והמשך הפעלה מעדיפים שירים בקצב ואנרגיה דומים, מניתוחים שכבר שמורים במכשיר"
+          }
+        }
+      }
+    },
     "music_haptics": {
       "extractionState": "manual",
       "localizations": {
