@@ -2,6 +2,7 @@ import AudioCache
 import AudioDSP
 import BitChordCore
 import Foundation
+import Lyrics
 import Observation
 import Playback
 import PlaybackPolicy
@@ -558,6 +559,15 @@ final class PlayerController {
         return removeEntries(IndexSet(indices), message: L10n.tr("queue_cleared"))
     }
 
+    var canStopAndClearQueue: Bool {
+        currentSong != nil && !isInParty && !queue.party.inParty && !controlsLocked
+    }
+
+    func stopAndClearQueue() {
+        guard canStopAndClearQueue, queue.stopAndClearQueue() == .done else { return }
+        notice = nil
+    }
+
     @discardableResult
     func undoQueueEdit() -> QueueEditResult {
         guard let undo = queueUndo else { return .ignored }
@@ -629,6 +639,11 @@ final class PlayerController {
         if engine.currentItem == nil, let song = currentSong {
             // Restored or failed before it ever opened: load it now.
             engine.load(sources.item(for: song), startingAt: 0, playWhenReady: true)
+            return
+        }
+        // A re-import can restore the file while its failed queue row is still selected.
+        if case .unavailable? = engine.currentItem?.source, let song = currentSong {
+            engine.load(sources.item(for: song), startingAt: engine.position, playWhenReady: true)
             return
         }
         if engine.hasEnded {
@@ -816,6 +831,7 @@ final class PlayerController {
         }
         cancelPendingManualSkip()
         engine.seek(to: seconds)
+        karaoke?.didSeek(to: engine.position)
         // Here rather than in the checkpoint handler, which drops zeros: a seek to the start is real. The engine's
         // position is the clamped target.
         if let song = currentSong {
@@ -1257,7 +1273,8 @@ final class PlayerController {
 
     /// Prepare the replacement like a silent audition. A reset or a seek during the open
     /// must still find the original stream, cache key and queue identity.
-    func tryUpgrade(_ song: Song, tag: String, stream: ResolvedStream) async -> Bool {
+    func tryUpgrade(_ song: Song, tag: String, stream: ResolvedStream,
+                    progress: @escaping @MainActor () async -> Int64?) async -> Bool {
         let id = "\(PlaybackSourceFactory.itemID(for: song))#\(tag)"
         let key = AudioCacheKey(trackID: song.videoId, rendition: tag)
         var publishCache: (() -> Void)?
@@ -1270,7 +1287,7 @@ final class PlayerController {
         var item = PlayableItem(song: song, source: .asset(factory), loudnessDb: stream.loudnessDb ?? sources.facts.trackLoudness(song.videoId))
         item.id = id
         item.declaredFormat = stream.format
-        return await engine.tryUpgrade(to: item, replacing: sources.engineItemID(for: song)) { [sources] in
+        return await engine.tryUpgrade(to: item, replacing: sources.engineItemID(for: song), progress: progress) { [sources] in
             sources.setRendition(tag, stream: stream, for: song)
             sources.facts.record(itemID: id, stream: stream)
             publishCache?()
@@ -1396,7 +1413,12 @@ final class PlayerController {
         guard let song = change.song else {
             endStartPlaybackBackgroundTask()
             karaoke?.stop()
-            engine.stop()
+            musicOnlyHold = nil
+            invalidateMusicOnlyLookups()
+            lastReportedPlaying = false
+            awaitingFirstCheckpoint = nil
+            lastCheckpointMs.removeAll()
+            engine.stopAndDiscardQueue()
             currentStream = nil
             heldStreams.removeAll()
             heldStreamOrder.removeAll()
@@ -1596,8 +1618,24 @@ final class PlayerController {
         let pureAudio: Bool
     }
 
+    private struct HapticsOptions: Equatable {
+        let enabled: Bool
+        let allowLookup: Bool
+    }
+
     private func bindSettings() {
         let settings = self.settings
+        if #available(iOS 18.0, *) {
+            trackers.append(ChangeTracker.track({
+                HapticsOptions(enabled: settings.musicHapticsEnabled,
+                               allowLookup: settings.syncedLyrics && settings.lyricsSources.contains(.lrcRed))
+            }) { [weak self] options in
+                self?.engine.musicHaptics.configure(enabled: options.enabled, allowLookup: options.allowLookup) {
+                    title, artist, album, seconds in
+                    await LrcRedProvider().hapticRecording(title: title, artist: artist, album: album, seconds: seconds)
+                }
+            })
+        }
         trackers.append(ChangeTracker.track({ settings.effectiveCrossfadeSeconds }) { [weak self] seconds in
             self?.engine.crossfadeDuration = TimeInterval(seconds)
         })

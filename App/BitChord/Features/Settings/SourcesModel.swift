@@ -43,6 +43,10 @@ final class SourcesModel {
         health.merge(results) { _, new in new }
     }
 
+    func recordHealth(_ result: SourceHealth, for id: String) {
+        health[id] = result
+    }
+
     /// The ceiling in force right now: the only one this screen can speak for.
     static func ceiling(settings: AppSettings, metered: Bool?) -> AudioQuality {
         metered == true ? settings.audioQualityCellular : settings.audioQualityWifi
@@ -86,6 +90,7 @@ final class SourcesModel {
         case .verificationRequired: return L10n.tr("addon_verification_required")
         case .addressBlocked(let failure): return failure.settingsMessage
         case .unreachable(let reason): return L10n.sourceUnreachable(reason)
+        case .rateLimited: return L10n.tr("addon_retry_ready")
         case nil: return config.kind.needsServer ? L10n.checking : labels
         }
     }
@@ -148,6 +153,8 @@ final class AddonEditorModel {
     var renewURL = false { didSet { if renewURL != oldValue { resetDraft() } } }
     var renewalLink = "" { didSet { if renewalLink != oldValue { resetDraft() } } }
     private var draft: AddonRenewal?
+    var choices = AddonPreferences()
+    private var testedAddress: String?
 
     private func resetDraft() {
         status = nil
@@ -157,11 +164,16 @@ final class AddonEditorModel {
     private(set) var status: String?
     private(set) var statusIsGood = false
 
-    init(registry: SourceRegistry, config: SourceConfig) {
+    private let onSaved: (SourceHealth) -> Void
+
+    init(registry: SourceRegistry, config: SourceConfig, onSaved: @escaping (SourceHealth) -> Void = { _ in }) {
+        self.onSaved = onSaved
         self.registry = registry
         original = config
         isNew = registry.config(config.id) == nil
         url = config.baseUrl
+        choices = config.addonPreferences ?? AddonPreferences()
+        testedAddress = config.baseUrl
         renewURL = config.renewalID != nil
         if renewURL {
             do { renewalLink = try AddonRenewal.savedLink(for: config) }
@@ -172,7 +184,28 @@ final class AddonEditorModel {
         }
     }
 
+    var quality: String? {
+        get { choices.quality }
+        set {
+            choices.quality = newValue
+            if choices.immersiveQuality && choices.stereoOnly { choices.atmos = nil }
+        }
+    }
+
+    var atmos: String? {
+        get { choices.atmos }
+        set {
+            choices.atmos = newValue
+            if choices.immersiveQuality && choices.stereoOnly { choices.quality = nil }
+        }
+    }
+
+    var showsChoices: Bool {
+        testedAddress == address && (!choices.qualities.isEmpty || !choices.atmosModes.isEmpty)
+    }
+
     var title: String { isNew ? L10n.addAddon : original.displayName }
+    var retryDate: Date? { original.kind == .addon ? registry.retryDate(for: address) : nil }
     private var address: String { url.trimmingCharacters(in: .whitespacesAndNewlines) }
     var addressError: String? {
         if renewURL, !renewalLink.isEmpty, !AddonRenewal.validLink(renewalLink.trimmingCharacters(in: .whitespacesAndNewlines)) {
@@ -182,7 +215,7 @@ final class AddonEditorModel {
         guard AddonAddress.issue(for: URL(string: address)) == .httpsRequired else { return nil }
         return AddonAddress.Failure.httpsRequired.settingsMessage
     }
-    var canSubmit: Bool { !busy && !address.isEmpty && addressError == nil && (!renewURL || !renewalLink.isEmpty) }
+    var canSubmit: Bool { !busy && retryDate == nil && !address.isEmpty && addressError == nil && (!renewURL || !renewalLink.isEmpty) }
 
     func proxyChanged() {
         resetDraft()
@@ -203,16 +236,20 @@ final class AddonEditorModel {
         status = nil
         defer { busy = false }
         let editing = isNew ? nil : original
-        let found: SourceConfig
+        var found: SourceConfig
+        let candidate: SourceRegistry.Candidate?
         let renewalHealth: SourceHealth?
         do {
             if renewURL {
+                candidate = nil
                 let provider = draft ?? AddonRenewal(link: renewalLink)
                 draft = provider
                 (found, renewalHealth) = try await registry.probeRenewing(address, original: original, renewal: provider)
             } else {
                 renewalHealth = nil
-                found = try await registry.identify(address, editing: editing, newAddonID: original.id)
+                let detected = try await registry.discover(address, editing: editing, newAddonID: original.id)
+                candidate = detected
+                found = detected.config
             }
         } catch AddonError.verificationRequired {
             statusIsGood = false
@@ -220,6 +257,10 @@ final class AddonEditorModel {
             return false
         } catch {
             statusIsGood = false
+            if error as? AddonError == .rateLimited {
+                status = L10n.tr("addon_retry_ready")
+                return false
+            }
             let message = (error as? AddonAddress.Failure)?.settingsMessage ?? error.localizedDescription
             status = message.isEmpty ? L10n.sourceUnrecognised : message
             return false
@@ -233,11 +274,20 @@ final class AddonEditorModel {
         }
         let health: SourceHealth
         if let renewalHealth { health = renewalHealth }
-        else { health = await registry.probeCandidate(found) }
+        else if let candidate { health = await registry.probeCandidate(candidate, saving: save) }
+        else { return false }
+        if retryDate != nil {
+            statusIsGood = false
+            status = L10n.tr("addon_retry_ready")
+            return false
+        }
         statusIsGood = health.isOk
         switch health {
         case .ok(let detail): status = ([L10n.connected, found.kind.label] + [detail].compactMap { $0 }).joined(separator: " · ")
         case .rejected(let reason), .unreachable(let reason): status = reason
+        case .rateLimited:
+            status = L10n.tr("addon_retry_ready")
+            return false
         case .verificationRequired:
             status = L10n.tr("addon_verification_required")
             return false
@@ -245,7 +295,20 @@ final class AddonEditorModel {
             status = failure.settingsMessage
             return false
         }
-        guard save, !Task.isCancelled else { return false }
+        if found.kind == .addon, !Task.isCancelled {
+            var fresh = found.addonPreferences ?? AddonPreferences()
+            if testedAddress == address {
+                fresh.quality = fresh.qualities.first { $0.value == choices.quality }?.value
+                fresh.atmos = fresh.atmosModes.first { $0.value == choices.atmos }?.value
+            } else {
+                fresh.quality = nil
+                fresh.atmos = nil
+            }
+            choices = fresh
+            testedAddress = address
+            if found.addonPreferences != nil { found.addonPreferences = fresh }
+        }
+        guard save, retryDate == nil, !Task.isCancelled else { return false }
         if renewURL || original.renewalID != nil {
             guard health.isOk else { return false }
             do { try registry.saveAddon(found, renewal: renewURL ? draft : nil) }
@@ -256,6 +319,7 @@ final class AddonEditorModel {
                 return false
             }
         } else if isNew { registry.add(found) } else { registry.update(found) }
+        onSaved(health)
         return true
     }
 
