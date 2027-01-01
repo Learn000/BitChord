@@ -446,6 +446,14 @@ enum L10n {
     static var dontRepeatSongs: String { tr("dont_repeat_songs") }
     /// AutoPlay won’t suggest a song already played or suggested this session
     static var dontRepeatSongsSubtitle: String { tr("dont_repeat_songs_subtitle") }
+    /// More similar radio
+    static var similarRadio: String { tr("similar_radio") }
+    /// Radio and AutoPlay stay close to the track you started from, in the same language, and learn from quick skips
+    static var similarRadioSubtitle: String { tr("similar_radio_subtitle") }
+    /// Similar tempo
+    static var similarTempo: String { tr("similar_tempo") }
+    /// Radio and AutoPlay prefer songs with a similar tempo and energy, from analyses already on this device
+    static var similarTempoSubtitle: String { tr("similar_tempo_subtitle") }
     /// ↓ from %1$s
     static func downgradedFrom(_ a1: String) -> String { String(format: tr("downgraded_from"), locale: LanguageBundle.locale, a1) }
     /// Download

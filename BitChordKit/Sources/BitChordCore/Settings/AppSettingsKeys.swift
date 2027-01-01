@@ -52,6 +52,8 @@ extension AppSettings {
         case repeatMode = "repeat_mode"
         case swipeToPlayNext = "swipe_to_play_next"
         case dontRepeatSuggestions = "dont_repeat_suggestions"
+        case similarRadioEnabled = "similar_radio_enabled"
+        case similarTempoEnabled = "similar_tempo_enabled"
         case preferMusicOnly = "prefer_music_only"
         case smartVersionAlignment = "smart_version_alignment"
         case showBestPart = "show_best_part"

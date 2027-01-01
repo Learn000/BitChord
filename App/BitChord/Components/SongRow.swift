@@ -223,7 +223,9 @@ struct SongRow: View {
     private func leading(isCurrent: Bool) -> some View {
         if let number {
             ZStack {
-                if isCurrent && player.isPlaying {
+                if player.blendPreparationVideoId == song.videoId {
+                    ProgressView().controlSize(.small)
+                } else if isCurrent && player.isPlaying {
                     PlayingBars()
                 } else {
                     Text("\(number)")
@@ -236,6 +238,14 @@ struct SongRow: View {
             ArtworkImage(song: song, pixels: ArtworkSize.row)
                 .trackThumbnailFrame(isVideo: song.isVideo, height: 48)
                 .playingOverlay(isCurrent)
+                .overlay {
+                    if player.blendPreparationVideoId == song.videoId {
+                        ProgressView()
+                            .controlSize(.small)
+                            .padding(5)
+                            .background(.black.opacity(0.52), in: Circle())
+                    }
+                }
         }
     }
 }

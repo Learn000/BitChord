@@ -64,7 +64,7 @@ enum SettingsRowID: String, CaseIterable, Hashable {
     // Your data
     case googleDriveBackup, replay, workOutGenres, exportData, importData
     // Miscellaneous
-    case playNextOnSwipe, dontRepeatSongs, hideVolumeBar, hidePlayerHandle, keepScreenOn,
+    case playNextOnSwipe, dontRepeatSongs, similarRadio, similarTempo, hideVolumeBar, hidePlayerHandle, keepScreenOn,
          hideStatusBarInPlayer, showQueueHistory, hideSongStatus
     // Language
     case appLanguage
@@ -353,6 +353,8 @@ enum SettingsCatalog {
             SettingsGroupSpec(id: "miscellaneous", header: L10n.miscellaneous, rows: [
                 row(.playNextOnSwipe, L10n.playNextOnSwipe, "swipe", "queue"),
                 row(.dontRepeatSongs, L10n.dontRepeatSongs, "radio", "suggestions"),
+                row(.similarRadio, L10n.similarRadio, L10n.similarRadioSubtitle, "radio", "similar", "autoplay", "suggestions"),
+                row(.similarTempo, L10n.similarTempo, L10n.similarTempoSubtitle, "tempo", "bpm", "energy", "radio", "similar"),
                 row(.hideVolumeBar, L10n.hideVolumeBar, "volume", "player"),
                 row(.hidePlayerHandle, L10n.hidePlayerHandle, L10n.hidePlayerHandleSubtitle,
                     "handle", "dash", "pill", "grabber", "player", "drag indicator"),

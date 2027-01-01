@@ -745,6 +745,12 @@ struct SettingsScreen: View {
         case .dontRepeatSongs:
             SettingsToggleRow(symbol: "clock.arrow.circlepath", title: L10n.dontRepeatSongs,
                               subtitle: L10n.dontRepeatSongsSubtitle, isOn: $settings.dontRepeatSuggestions)
+        case .similarRadio:
+            SettingsToggleRow(symbol: "dot.radiowaves.left.and.right", title: L10n.similarRadio,
+                              subtitle: L10n.similarRadioSubtitle, isOn: $settings.similarRadioEnabled)
+        case .similarTempo:
+            SettingsToggleRow(symbol: "metronome", title: L10n.similarTempo,
+                              subtitle: L10n.similarTempoSubtitle, isOn: $settings.similarTempoEnabled)
         case .hideVolumeBar:
             SettingsToggleRow(symbol: "speaker.slash", title: L10n.hideVolumeBar,
                               subtitle: L10n.hideVolumeBarSubtitle, isOn: $settings.hideVolumeBar)

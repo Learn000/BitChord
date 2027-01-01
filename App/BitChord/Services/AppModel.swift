@@ -484,6 +484,8 @@ final class AppModel {
             artworkSession: BitChordHTTP.session,
             playerCoverData: { await ArtworkImageCache.shared.data(for: $0) }
         ))
+        let analysisStore = AutomixAnalysisStore()
+        let tempoCache = LockedValue<[String: TempoProfile?]>([:])
         queue = PlaybackQueueController(
             settings: settings,
             lastPlayed: .standard(),
@@ -495,6 +497,21 @@ final class AppModel {
                     ? .standard
                     : UserDefaults(suiteName: "skip-learning-ephemeral") ?? .standard)
         )
+        // "Similar tempo" reads only analyses already stored on this device: no
+        // download, no new analysis, unknown tracks simply have no profile.
+        queue.tempoProfileProvider = { song in
+            if let cached = tempoCache.value[song.videoId] { return cached }
+            let profile = analysisStore.load(song.videoId).flatMap { analysis -> TempoProfile? in
+                guard analysis.bpm > 0 else { return nil }
+                let energies = analysis.energyCurve.map(\.energy).filter { $0.isFinite && $0 >= 0 }.sorted()
+                guard !energies.isEmpty else { return TempoProfile(bpm: analysis.bpm, energy: 0.5) }
+                let mean = energies.reduce(0, +) / Double(energies.count)
+                let upper = energies[Int(Double(energies.count - 1) * 0.9)]
+                return TempoProfile(bpm: analysis.bpm, energy: upper > 0 ? min(max(mean / upper, 0), 1) : 0.5)
+            }
+            tempoCache.value.updateValue(profile, forKey: song.videoId)
+            return profile
+        }
         let resolver = streamResolver
         let sources = PlaybackSourceFactory(
             resolver: sourceResolver,
@@ -544,7 +561,7 @@ final class AppModel {
         automix = AutomixTransitionPlanner(isStopped: { stopped.value }) {
             TrackAnalyzer(
                 renditions: renditions,
-                store: AutomixAnalysisStore(),
+                store: analysisStore,
                 catalogMatcher: AutomixYouTubeMatcher(search: { try await search.searchSongs($0) }),
                 isStopped: { stopped.value },
                 budget: { budget.value }

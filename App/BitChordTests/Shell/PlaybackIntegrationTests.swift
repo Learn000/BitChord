@@ -3624,3 +3624,73 @@ private final class AddonWaitResolver: StreamResolving, @unchecked Sendable {
                               format: StreamFormat(codec: "aac", kbps: 128), belowRequest: true)
     }
 }
+
+/// Picking a song on any screen while another sounds blends into it (Yoel, 1.1.2027):
+/// one tap prepares with a spinner, the context installs at the handoff, a second tap
+/// on the same song transfers at once, and paused / crossfade-off stays plain.
+@MainActor
+final class BlendedSelectionTests: XCTestCase {
+
+    private func playingHarness(crossfade: Int = 2) async throws -> (PlayerHarness, Song) {
+        let harness = PlayerHarness(test: self)
+        harness.settings.crossfadeSeconds = crossfade
+        let first = try harness.song("blendFirst", seconds: 30)
+        harness.player.play([first], startAt: 0)
+        await waitUntil("the first song is sounding") { harness.engine.isPlaying }
+        return (harness, first)
+    }
+
+    func testPickingASongBlendsAndInstallsItsContextAtTheHandoff() async throws {
+        let (harness, first) = try await playingHarness()
+        let picked = try harness.song("blendPicked", seconds: 30)
+        let after = try harness.song("blendAfter", seconds: 30)
+        let gate = harness.resolver.gate(picked.videoId)
+
+        harness.player.play([picked, after], startAt: 0, source: QueueSource(title: "Playlist", type: .browse))
+        XCTAssertEqual(harness.player.currentSong?.videoId, first.videoId, "the current song keeps sounding and showing")
+        XCTAssertEqual(harness.player.blendPreparationVideoId, picked.videoId, "the spinner is on the picked row")
+        XCTAssertEqual(harness.player.manualSkipPreparation, .forward)
+
+        gate.open()
+        await waitUntil("the picked song takes over", timeout: 20) {
+            harness.player.currentSong?.videoId == picked.videoId
+        }
+        XCTAssertNil(harness.player.blendPreparationVideoId)
+        XCTAssertEqual(harness.player.songs.map(\.videoId), [picked.videoId, after.videoId],
+                       "the picked context is the queue, in order")
+        XCTAssertEqual(harness.player.currentIndex, 0)
+        await waitUntil("the blend finishes") { !harness.engine.isTransitioning && harness.engine.isPlaying }
+    }
+
+    func testASecondTapOnThePreparingSongTransfersAtOnce() async throws {
+        let (harness, first) = try await playingHarness()
+        let picked = try harness.song("blendSecondTap", seconds: 30)
+        let gate = harness.resolver.gate(picked.videoId)
+
+        harness.player.playSong(picked, source: QueueSource(title: "Search", type: .search))
+        XCTAssertEqual(harness.player.currentSong?.videoId, first.videoId)
+        XCTAssertEqual(harness.player.blendPreparationVideoId, picked.videoId)
+
+        harness.player.playSong(picked, source: QueueSource(title: "Search", type: .search))
+        XCTAssertEqual(harness.player.currentSong?.videoId, picked.videoId,
+                       "the second tap moves the queue at once, without waiting for the blend")
+        XCTAssertNil(harness.player.blendPreparationVideoId)
+        gate.open()
+        await waitUntil("the picked song sounds") { harness.engine.isPlaying && harness.player.currentSong?.videoId == picked.videoId }
+    }
+
+    func testPausedAndCrossfadeOffSelectionsStayPlain() async throws {
+        let (harness, _) = try await playingHarness()
+        let picked = try harness.song("blendPlain", seconds: 30)
+        harness.player.pause()
+        harness.player.playSong(picked, source: QueueSource(title: "Search", type: .search))
+        XCTAssertEqual(harness.player.currentSong?.videoId, picked.videoId, "paused: the pick installs at once")
+        XCTAssertNil(harness.player.blendPreparationVideoId)
+
+        let (offHarness, _) = try await playingHarness(crossfade: 0)
+        let offPicked = try offHarness.song("blendOff", seconds: 30)
+        offHarness.player.playSong(offPicked, source: QueueSource(title: "Search", type: .search))
+        XCTAssertEqual(offHarness.player.currentSong?.videoId, offPicked.videoId, "crossfade 0: plain, as before")
+        XCTAssertNil(offHarness.player.blendPreparationVideoId)
+    }
+}

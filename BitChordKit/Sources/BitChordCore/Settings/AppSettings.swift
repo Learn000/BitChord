@@ -306,6 +306,22 @@ public final class AppSettings {
         didSet { write(.dontRepeatSuggestions, dontRepeatSuggestions) }
     }
 
+    /// Our fork: radio and AutoPlay stay close to the track the listener started from —
+    /// head of YouTube's list only, re-seeded from the original track, same-language
+    /// preference, and learning from quick skips. On by default; off is the plain
+    /// radio/AutoPlay from before, seeded from the track now playing.
+    public var similarRadioEnabled: Bool = true {
+        didSet { write(.similarRadioEnabled, similarRadioEnabled) }
+    }
+
+    /// Our fork: radio/AutoPlay batches are also soft-sorted by tempo and energy
+    /// closeness to the seed, from analyses already stored on this device — never a
+    /// download or a new analysis, and an unknown track is not punished. Off by
+    /// default (Yoel, 1.1.2027); off is exactly the behaviour without it.
+    public var similarTempoEnabled: Bool = false {
+        didSet { write(.similarTempoEnabled, similarTempoEnabled) }
+    }
+
     /// Prefer the catalogue audio release when the selected result is a music video. The video is
     /// still handed to the player first so its metadata shows while the match resolves.
     public var preferMusicOnly: Bool = false {
@@ -1342,6 +1358,8 @@ public final class AppSettings {
         repeatMode = RepeatMode(rawValue: readInt(.repeatMode, default: RepeatMode.off.rawValue)) ?? .off
         swipeToPlayNext = readBool(.swipeToPlayNext, default: false)
         dontRepeatSuggestions = readBool(.dontRepeatSuggestions, default: false)
+        similarRadioEnabled = readBool(.similarRadioEnabled, default: true)
+        similarTempoEnabled = readBool(.similarTempoEnabled, default: false)
         preferMusicOnly = readBool(.preferMusicOnly, default: false)
         smartVersionAlignment = readBool(.smartVersionAlignment, default: true)
         showBestPart = readBool(.showBestPart, default: true)
