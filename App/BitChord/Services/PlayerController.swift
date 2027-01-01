@@ -582,10 +582,11 @@ final class PlayerController {
 
     @discardableResult
     func jump(to index: Int) -> QueueEditResult {
-        guard songs.indices.contains(index), index != currentIndex else {
+        guard songs.indices.contains(index), index != currentIndex,
+              let entryId = songs[index].queueEntryId else {
             return refusalNotice(queue.jump(to: index))
         }
-        let selection = PendingSelection.jump(entryId: songs[index].queueEntryId, song: songs[index])
+        let selection = PendingSelection.jump(entryId: entryId, song: songs[index])
         if let result = blendedSelection(selection, target: songs[index], forward: index > currentIndex) { return result }
         return refusalNotice(applySelection(selection))
     }
