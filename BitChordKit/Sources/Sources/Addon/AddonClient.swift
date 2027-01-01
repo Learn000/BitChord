@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import BitChordCore
 
 // Ports data/sources/addon/AddonClient.kt.
@@ -27,6 +28,75 @@ public enum AddonError: LocalizedError, Hashable, Sendable {
     }
 }
 
+/// Shared by one source environment, including temporary editor clients. The path
+/// distinguishes addons on the same host. Never persist or log the keys.
+@Observable
+final class AddonCooldowns: @unchecked Sendable {
+    private let lock = NSLock()
+    @ObservationIgnored private var deadlines: [String: Date] = [:]
+
+    func deadline(for base: String) -> Date? {
+        access(keyPath: \.deadlines)
+        return lock.withLock {
+            guard let end = deadlines[base], end > Date() else { return nil }
+            return end
+        }
+    }
+
+    func extend(_ base: String, by delay: TimeInterval) {
+        let end = Date().addingTimeInterval(delay)
+        withMutation(keyPath: \.deadlines) {
+            lock.withLock {
+                deadlines[base] = max(deadlines[base] ?? end, end)
+            }
+        }
+        // Wake Settings once at expiry, without polling or retrying a provider.
+        Task { [weak self] in
+            do {
+                while end.timeIntervalSinceNow > 0 {
+                    let wait = min(end.timeIntervalSinceNow, 86_400)
+                    try await Task.sleep(for: .seconds(wait), tolerance: .zero)
+                }
+                self?.removeExpired()
+            } catch {
+                if !(error is CancellationError) { SourcesLog.w("Addon cooldown timer stopped") }
+            }
+        }
+    }
+
+    private func removeExpired() {
+        withMutation(keyPath: \.deadlines) {
+            lock.withLock {
+                let now = Date()
+                deadlines = deadlines.filter { $0.value > now }
+            }
+        }
+    }
+}
+
+/// A renewed URL and its original address use the same deadline.
+struct AddonCooldown: Sendable {
+    private let store: AddonCooldowns
+    private let key: String
+
+    init(_ url: String, in store: AddonCooldowns) {
+        self.store = store
+        key = SourceRegistry.canonicalUrl(AddonClient.normalizeBase(url))
+    }
+
+    var deadline: Date? { store.deadline(for: key) }
+
+    func extend(by delay: TimeInterval) { store.extend(key, by: delay) }
+
+    /// Discovery and renewal make a single attempt without inline retries.
+    func check(_ response: HTTPURLResponse) throws {
+        guard response.statusCode == 429 else { return }
+        let delay = AddonClient.serverDelay(response.value(forHTTPHeaderField: "Retry-After"))
+        extend(by: max(delay ?? AddonClient.defaultCooldown, AddonClient.backoffBase))
+        throw AddonError.rateLimited
+    }
+}
+
 /// One addon server, and every question the app knows how to ask it.
 ///
 /// Three endpoints, all GETs returning JSON. One instance is held per configured source, so the
@@ -45,15 +115,18 @@ final class AddonClient: @unchecked Sendable {
     private let searches: SharedCalls<AddonSearchResponse>
     private let streams: SharedCalls<AddonStream>
 
-    /// When this addon may be spoken to again after a 429. Per instance, not per request: a 429 is
-    /// a statement about the server, so a search drawing one holds back the stream lookup queued
-    /// behind it too, and the addon gets the quiet it asked for.
+    let cooldown: AddonCooldown
     private let quietLock = NSLock()
-    private var quietUntil: Date = .distantPast
     /// Learned when an endpoint rejects requests with `401` + `WWW-Authenticate: BitChord`.
     private var authRejected = false
-    /// The derived request parameters, per tier, with when they were derived. See `settings(for:)`.
-    private var settingsMemo: [String: (at: Date, params: [(String, String)])] = [:]
+    /// A change to a source preference or the global Atmos switch takes effect immediately.
+    private struct RequestKey: Hashable {
+        let tier: String
+        let quality: String?
+        let atmos: String?
+        let immersive: Bool
+    }
+    private var settingsMemo: [RequestKey: (at: Date, params: [(String, String)])] = [:]
     /// Long enough to cover one resolve's burst of settings calls, short enough that a fresh
     /// manifest (new TTL) is picked up on the very next look.
     private static let settingsMemoLifetime: TimeInterval = 1
@@ -67,12 +140,14 @@ final class AddonClient: @unchecked Sendable {
         session: URLSession,
         sourceID: String? = nil,
         leased: Bool = false,
+        cooldown: AddonCooldown? = nil,
         atmosWanted: @escaping @Sendable () async -> Bool
     ) {
         baseUrl = Self.normalizeBase(rawBaseUrl)
         self.session = session
         self.sourceID = sourceID
         self.leased = leased
+        self.cooldown = cooldown ?? AddonCooldown(rawBaseUrl, in: AddonCooldowns())
         self.atmosWanted = atmosWanted
         let log: @Sendable (String) -> Void = { SourcesLog.d($0) }
         manifests = SharedCalls(ttl: Self.manifestTTL, log: log)
@@ -126,12 +201,12 @@ final class AddonClient: @unchecked Sendable {
     ///
     /// Optional `title` and `artist` ride along beside `q` (matching Android `AddonClient`) so addons
     /// can disambiguate multi-word titles across artists.
-    func search(_ query: String, tier: String, title: String = "", artist: String = "") async -> Result<[AddonTrack], Error> {
+    func search(_ query: String, tier: String, preferences: AddonPreferences? = nil, title: String = "", artist: String = "") async -> Result<[AddonTrack], Error> {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return .success([]) }
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
-        let params = await settings(for: tier)
+        let params = await settings(for: tier, preferences: preferences)
         var queryParams = params
         if !trimmedTitle.isEmpty { queryParams.append(("title", trimmedTitle)) }
         if !trimmedArtist.isEmpty { queryParams.append(("artist", trimmedArtist)) }
@@ -152,17 +227,24 @@ final class AddonClient: @unchecked Sendable {
 
     /// A playable URL for one of this addon's own track ids. The id goes in as one path segment, so
     /// an id holding `/` or `?` can't rewrite the request into another endpoint.
-    func stream(_ trackId: String, tier: String) async -> Result<AddonStream, Error> {
-        let params = await settings(for: tier)
+    func stream(_ trackId: String, tier: String, preferences: AddonPreferences? = nil, atmosOnly: Bool = false) async -> Result<AddonStream, Error> {
+        let params = await settings(for: tier, preferences: preferences)
         guard let url = endpoint(["stream", trackId], params) else {
             return .failure(AddonError.rejected("That is not a usable address"))
         }
         let base = baseUrl
         return await streams.get(
-            sharedCallKey(trackId, Self.describe(params)),
+            // A stereo start must not answer the immersive retry from its five-minute cache.
+            // Repeated retries still coalesce and retain their own completed answer.
+            sharedCallKey(trackId, Self.describe(params), atmosOnly ? "atmos" : "normal"),
             describe: { "▶ addon stream(\(Self.redact(base))) id=\(trackId) tier=\(tier)" }
         ) { [self] in
             await fetch(url, as: AddonStream.self)
+        }.map { response in
+            var answer = response
+            answer.requestedQuality = params.first { $0.0 == Self.qualityKey }?.1
+            answer.requestedAtmos = params.first { $0.0 == Self.atmosKey }?.1
+            return answer
         }
     }
 
@@ -176,30 +258,18 @@ final class AddonClient: @unchecked Sendable {
     /// options are `high|normal|low` understands none of `LOSSLESS/HIGH/LOW`). The manifest is read
     /// best-effort: a briefly unreachable manifest costs a tier hint, not the search. Last comes the
     /// `atmos` hint.
-    private func settings(for tier: String) async -> [(String, String)] {
-        var params = await derivedSettings(for: tier)
-        // Exactly `auto`: `1`/`true` select the spec's strict mode, where a track with no immersive
-        // mix is an error rather than a stereo answer. Never an override: an addon that declared
-        // its own `atmos` setting has said what it wants. Only sent when an Atmos answer would be
-        // accepted (the device decodes it and the listener wants it). Asked on every call rather
-        // than memoised with the rest, so a listener switching Atmos, or the audio route changing
-        // to one that decodes it, is heard by the next request.
-        if !params.contains(where: { $0.0 == Self.atmosKey }), await atmosWanted() {
-            params.append((Self.atmosKey, Self.atmosAuto))
-        }
-        return params
-    }
-
-    /// What the manifest and the tier decide, without the `atmos` hint.
-    private func derivedSettings(for tier: String) async -> [(String, String)] {
-        // The derived parameters change only when the manifest does, and the manifest is fetched
-        // once per TTL — so deriving them once per tier, briefly, is the same answer. A single
-        // match asks several times (searches, streams, retries) and used to re-derive each time.
-        if let memo = quietLock.withLock({ settingsMemo[tier] }),
+    private func settings(for tier: String, preferences: AddonPreferences?) async -> [(String, String)] {
+        let fullQuality = tier.uppercased() == Self.tierLossless
+        let immersive = fullQuality ? await atmosWanted() : false
+        let key = RequestKey(tier: tier, quality: preferences?.quality, atmos: preferences?.atmos, immersive: immersive)
+        if let memo = quietLock.withLock({ settingsMemo[key] }),
            Date().timeIntervalSince(memo.at) < Self.settingsMemoLifetime {
             return memo.params
         }
-        let declared = (try? await manifest().get())?.settings ?? []
+        let schema = try? await manifest().get()
+        let declared = schema?.settings ?? []
+        var choices = preferences ?? AddonPreferences()
+        if let schema { choices.refresh(from: schema) }
         var params: [(String, String)] = []
         func set(_ key: String, _ value: String) {
             if let index = params.firstIndex(where: { $0.0 == key }) {
@@ -212,11 +282,41 @@ final class AddonClient: @unchecked Sendable {
             guard let key = setting.key.nonBlank, let value = setting.defaultValue else { continue }
             set(key, value)
         }
+        let mode = choices.atmosModes.first { $0.value == choices.atmos }
+        let stereo = !immersive || mode?.isOff == true
+        let options = choices.qualities.filter { !stereo || !$0.isImmersive }
+        let pick = fullQuality ? options.first { $0.value == choices.quality } : nil
         if tier.nonBlank != nil {
-            let options = declared.first { $0.key == Self.qualityKey }?.optionChoices ?? []
-            set(Self.qualityKey, Self.matchTier(tier, options: options) ?? tier)
+            set(Self.qualityKey, pick?.value ?? Self.matchTier(tier, options: options) ?? tier)
         }
-        quietLock.withLock { settingsMemo[tier] = (Date(), params) }
+
+        // Atmos is independent of resolution. Respect explicit wire values,
+        // including an addon's own spelling for off. Never infer strict mode.
+        let setting = declared.first { $0.key == Self.atmosKey }
+        if stereo {
+            if let off = choices.atmosModes.first(where: { $0.isOff }) {
+                set(Self.atmosKey, off.value)
+            } else if setting != nil {
+                set(Self.atmosKey, "0")
+            } else {
+                params.removeAll { $0.0 == Self.atmosKey }
+            }
+        } else if let mode {
+            set(Self.atmosKey, mode.value)
+        } else if pick?.isImmersive == true || setting?.defaultValue == nil {
+            if let auto = choices.atmosModes.first(where: { $0.value.lowercased() == Self.atmosAuto }) {
+                set(Self.atmosKey, auto.value)
+            } else if pick?.isImmersive == true, let enabled = choices.atmosModes.first(where: {
+                ["on", "1", "true", "always"].contains($0.value.lowercased())
+            }) {
+                set(Self.atmosKey, enabled.value)
+            } else if choices.atmosModes.isEmpty {
+                set(Self.atmosKey, Self.atmosAuto)
+            } else if pick?.isImmersive == true {
+                params.removeAll { $0.0 == Self.atmosKey }
+            }
+        }
+        quietLock.withLock { settingsMemo[key] = (Date(), params) }
         return params
     }
 
@@ -238,7 +338,7 @@ final class AddonClient: @unchecked Sendable {
             return exact.value
         }
         let wanted = upperTier == tierLow ? lowWords : highWords
-        return matchWords(wanted, in: options) ?? options.first?.value
+        return matchWords(wanted, in: options)
     }
 
     private static func bestLosslessOption(in options: [AddonSetting.Option]) -> String? {
@@ -323,7 +423,7 @@ final class AddonClient: @unchecked Sendable {
         var attempt = 0
         while true {
             try Task.checkCancellation()
-            let wait = quietLock.withLock { quietUntil.timeIntervalSinceNow }
+            let wait = cooldown.deadline?.timeIntervalSinceNow ?? 0
             if wait > 0 {
                 guard wait <= Self.backoffCap, !search || (attempt > 0 && wait <= Self.searchRetryLimit) else {
                     throw AddonError.rateLimited
@@ -365,8 +465,7 @@ final class AddonClient: @unchecked Sendable {
                 let retry = search
                     ? attempt == 0 && delay <= Self.searchRetryLimit
                     : attempt < Self.maxRetries && delay <= Self.backoffCap
-                let cooldown = retry || stated != nil ? delay : Self.defaultCooldown
-                quietLock.withLock { quietUntil = max(quietUntil, Date().addingTimeInterval(cooldown)) }
+                cooldown.extend(by: retry || stated != nil ? delay : Self.defaultCooldown)
                 guard retry else { throw AddonError.rateLimited }
                 attempt += 1
             default:
@@ -383,7 +482,7 @@ final class AddonClient: @unchecked Sendable {
 
     /// Retry-After can be delta seconds or an HTTP date. The inline wait cap must never
     /// shorten the server's quiet period.
-    private static func serverDelay(_ header: String?) -> TimeInterval? {
+    fileprivate static func serverDelay(_ header: String?) -> TimeInterval? {
         guard let value = header?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return nil }
         if let seconds = Double(value), seconds.isFinite, seconds >= 0 { return seconds }
         let formatter = DateFormatter()
@@ -408,14 +507,22 @@ final class AddonClient: @unchecked Sendable {
         await searches.clear()
         await streams.clear()
         quietLock.withLock {
-            quietUntil = .distantPast
             authRejected = false
             settingsMemo = [:]
         }
     }
 
-    /// Clears any recorded HTTP 401 BitChord verification rejection so the next probe or lookup asks live.
-    func clearAuthRejection() {
+    /// Recheck provider policy in Settings without evicting track answers, cancelling
+    /// in-flight requests or resetting the server's rate limit.
+    func prepareForHealthCheck() async {
+        await manifests.clearCompleted()
+        quietLock.withLock {
+            settingsMemo.removeAll()
+            authRejected = false
+        }
+    }
+
+    private func clearAuthRejection() {
         quietLock.withLock { authRejected = false }
     }
 
@@ -430,16 +537,39 @@ final class AddonClient: @unchecked Sendable {
     // MARK: Constants and URL helpers
 
     static let bitChordAuthUnsupportedReason =
-        "This addon requires app verification that BitChord for iOS can’t provide."
+        "This add-on requires app verification unavailable on iOS. Ask the provider for an iOS-compatible link."
+
+    /// HTTP can combine several challenges. Commas inside quoted parameter
+    /// values (including escaped quotes) do not start another challenge.
+    private static func requiresAppVerification(_ header: String) -> Bool {
+        func isBitChord(_ field: Substring) -> Bool {
+            let value = field.drop(while: { $0.isWhitespace })
+            let scheme = value.prefix(while: { !$0.isWhitespace })
+            guard scheme.lowercased() == "bitchord" else { return false }
+            return value.dropFirst(scheme.count).first(where: { !$0.isWhitespace }) != "="
+        }
+        var start = header.startIndex
+        var quoted = false
+        var escaped = false
+        for index in header.indices {
+            let character = header[index]
+            if escaped { escaped = false }
+            else if quoted && character == "\\" { escaped = true }
+            else if character == "\"" { quoted.toggle() }
+            else if !quoted && character == "," {
+                if isBitChord(header[start..<index]) { return true }
+                start = header.index(after: index)
+            }
+        }
+        return isBitChord(header[start...])
+    }
 
     /// Translates an unexpected non-2xx HTTP status into a specific ``AddonError``.
     static func httpError(status: Int, response: HTTPURLResponse?) -> AddonError {
         if status == 429 { return .rateLimited }
         if status == 401 {
-            let challenge = response?.value(forHTTPHeaderField: "WWW-Authenticate")?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            if challenge?.prefix(while: { !$0.isWhitespace && $0 != "," }) == "bitchord" {
+            if let challenges = response?.value(forHTTPHeaderField: "WWW-Authenticate"),
+               requiresAppVerification(challenges) {
                 return .verificationRequired
             }
             return .rejected("HTTP 401 — Unauthorized")
@@ -473,8 +603,8 @@ final class AddonClient: @unchecked Sendable {
     static let streamTTL: TimeInterval = 5 * 60
     private static let maxRetries = 2
     private static let searchRetryLimit: TimeInterval = 1
-    private static let defaultCooldown: TimeInterval = 30
-    private static let backoffBase: TimeInterval = 0.5
+    fileprivate static let defaultCooldown: TimeInterval = 30
+    fileprivate static let backoffBase: TimeInterval = 0.5
     private static let backoffCap: TimeInterval = 8
     /// A ceiling on the whole call: a server dribbling a byte at a time never trips an idle timeout.
     /// The spec asks addons to answer search in under 5 s and streams in under 3.

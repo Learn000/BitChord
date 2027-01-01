@@ -45,7 +45,8 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
         self.config = config
         sourceConfig = config
         self.environment = environment
-        originalClient = AddonClient(baseUrl: config.baseUrl, session: environment.session, sourceID: config.id, atmosWanted: {
+        originalClient = AddonClient(baseUrl: config.baseUrl, session: environment.session, sourceID: config.id,
+                                     cooldown: AddonCooldown(config.baseUrl, in: environment.addonCooldowns), atmosWanted: {
             await environment.atmosWanted()
         })
     }
@@ -54,7 +55,7 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
         _ action: @Sendable (AddonClient, AddonManifest?) async -> Result<T, Error>
     ) async -> Result<T, Error> {
         guard let renewal else { return await action(originalClient, nil) }
-        return await renewal.run(sourceID: configId, environment: environment) { client in
+        return await renewal.run(sourceID: configId, environment: environment, cooldown: originalClient.cooldown) { client in
             // Settings normally tolerate a missing manifest. Never swallow an expired lease
             // or an app verification challenge while deriving those settings.
             switch await client.manifest() {
@@ -62,7 +63,8 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
                 self.rowsLock.withLock { self.cachedAllowDownloads = manifest.allowDownloads }
                 return await action(client, manifest)
             case .failure(let error):
-                if error is AddonRenewal.Refusal || error as? AddonError == .verificationRequired || error is CancellationError {
+                if error is AddonRenewal.Refusal || error as? AddonError == .verificationRequired
+                    || error as? AddonError == .rateLimited || error is CancellationError {
                     return .failure(error)
                 }
                 return await action(client, nil)
@@ -72,13 +74,16 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
 
     // MARK: Health
 
-    /// Whether this addon is there and usable. The manifest answers reachable, well formed and
-    /// searchable at once; ``AddonError/rejected(_:)`` is a rejection, anything else is a bad
-    /// minute. No readable manifest is not no addon: one that answers a search is healthy, and says
-    /// which kind of working it is.
+    /// A public manifest can describe a protected search endpoint even when it
+    /// omits the verification flag. Check both when the user checks a source.
     public func health() async -> SourceHealth {
+        await health(evidence: .none)
+    }
+
+    func health(evidence: SourceFormats.Evidence) async -> SourceHealth {
+        if originalClient.cooldown.deadline != nil { return .rateLimited }
         if sourceConfig.baseUrl.nonBlank == nil { return .rejected("An addon URL is required") }
-        client.clearAuthRejection()
+        await client.prepareForHealthCheck()
         rowsLock.withLock { loggedAuthSkip = false }
         if renewal != nil {
             let result: Result<AddonManifest?, Error> = await call { client, manifest in
@@ -88,19 +93,29 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
             case .success(let manifest):
                 rowsLock.withLock { cachedAllowDownloads = manifest?.allowDownloads ?? true }
                 return .ok(detail: manifest?.displayName.nonBlank)
+            case .failure(AddonError.rateLimited): return .rateLimited
             case .failure(AddonError.verificationRequired): return .verificationRequired
             case .failure(let failure as AddonAddress.Failure): return .addressBlocked(failure)
             case .failure(AddonError.rejected(let reason)): return .rejected(reason)
             case .failure(let error): return .unreachable(error.localizedDescription)
             }
         }
-        switch await client.manifest() {
+        let result: Result<AddonManifest, Error>
+        switch evidence {
+        case .search: return .ok(detail: "No manifest · search works")
+        case .manifest(let manifest): result = .success(manifest)
+        case .none: result = await client.manifest()
+        }
+        switch result {
         case .success(let manifest):
             rowsLock.withLock {
                 cachedAllowDownloads = manifest.allowDownloads
             }
-            if manifest.bitchordAuth, case .failure(let probeError) = await client.probeSearch() {
+            // A missing probe result is still a catalogue miss for legacy addons.
+            if case .failure(let probeError) = await client.probeSearch(),
+               manifest.bitchordAuth || probeError as? AddonError != .notFound {
                 if let failure = probeError as? AddonAddress.Failure { return .addressBlocked(failure) }
+                if case AddonError.rateLimited = probeError { return .rateLimited }
                 if case AddonError.verificationRequired = probeError { return .verificationRequired }
                 if case AddonError.rejected(let probeReason) = probeError {
                     return .rejected(probeReason)
@@ -114,6 +129,7 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
         case .failure(let failure):
             if let blocked = failure as? AddonAddress.Failure { return .addressBlocked(blocked) }
             if case AddonError.verificationRequired = failure { return .verificationRequired }
+            if case AddonError.rateLimited = failure { return .rateLimited }
             let probe = await client.probeSearch()
             if case .success = probe {
                 SourcesLog.d("\(displayName): no manifest, but search answers")
@@ -121,6 +137,7 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
             }
             if case .failure(let blocked as AddonAddress.Failure) = probe { return .addressBlocked(blocked) }
             if case .failure(AddonError.verificationRequired) = probe { return .verificationRequired }
+            if case .failure(AddonError.rateLimited) = probe { return .rateLimited }
             let reason = failure.localizedDescription.nonBlank ?? "Could not reach the addon"
             if case AddonError.rejected = failure { return .rejected(reason) }
             SourcesLog.w("addon unreachable for \(displayName): \(reason)")
@@ -131,9 +148,13 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
     /// What the addon calls itself, or nil. The Sources screen stores it as the row's label ("Unified
     /// · Quality First" rather than a hostname). Free after ``health()``: the manifest is cached.
     public func manifestName() async -> String? {
+        await currentManifest()?.displayName.nonBlank
+    }
+
+    func currentManifest() async -> AddonManifest? {
         let result: Result<AddonManifest, Error>
         if let renewal {
-            result = await renewal.run(sourceID: configId, environment: environment) { await $0.manifest() }
+            result = await renewal.run(sourceID: configId, environment: environment, cooldown: originalClient.cooldown) { await $0.manifest() }
         } else {
             result = await originalClient.manifest()
         }
@@ -141,7 +162,7 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
         rowsLock.withLock {
             cachedAllowDownloads = manifest.allowDownloads
         }
-        return manifest.displayName.nonBlank
+        return manifest
     }
 
     // MARK: Search
@@ -188,7 +209,7 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
         let tracks: [AddonTrack]
         let origin: AddonClient
         switch await call({ client, _ in
-            await client.search(query, tier: tierName, title: target?.title ?? "", artist: target?.artist ?? "")
+            await client.search(query, tier: tierName, preferences: self.sourceConfig.addonPreferences, title: target?.title ?? "", artist: target?.artist ?? "")
                 .map { ($0, client) }
         }) {
         case .success(let found):
@@ -216,10 +237,16 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
     // MARK: Stream
 
     public func stream(trackId: String, tier: StreamRequest.Tier) async throws -> ResolvedStream? {
+        try await stream(trackId: trackId, tier: tier, atmosOnly: false)
+    }
+
+    func stream(trackId: String, tier: StreamRequest.Tier, atmosOnly: Bool) async throws -> ResolvedStream? {
         if isAuthBlocked() { return nil }
         let tierName = ModuleSource.tierName(tier)
         let answer: AddonStream
-        switch await call({ client, _ in await client.stream(trackId, tier: tierName) }) {
+        switch await call({ client, _ in
+            await client.stream(trackId, tier: tierName, preferences: self.sourceConfig.addonPreferences, atmosOnly: atmosOnly)
+        }) {
         case .success(let found):
             answer = found
         case .failure(let failure):
@@ -266,9 +293,11 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
         }
         let format = Self.format(of: answer, url: url, tierName: tierName)
         let playsAtmos = environment.deviceCodecs.playsDolbyAtmos
-        let atmosAllowed = playsAtmos ? await environment.dolbyAtmosEnabled() : false
+        let choices = sourceConfig.addonPreferences
+        let stereoOnly = choices?.stereoOnly == true
+        let atmosAllowed = playsAtmos && tierName == AddonClient.tierLossless && !stereoOnly ? await environment.dolbyAtmosEnabled() : false
         if ModuleSource.unplayable(format, atmosAllowed: atmosAllowed) {
-            let why = playsAtmos ? "which is switched off in Settings" : "which this device has no decoder for"
+            let why = playsAtmos ? "which is switched off for this request" : "which this device has no decoder for"
             SourcesLog.w("\(displayName): answered a \(tierName) request with \(format.summary), \(why) — passing")
             return nil
         }
@@ -301,6 +330,16 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
         }
         // A stream response describes the actual rendition and supersedes its search row.
         stream.isrc = ResolvedStream.recordingCode(answer.isrc ?? row?.isrc)
+        stream.requestedAddonQuality = answer.requestedQuality
+        stream.requestedAddonAtmos = answer.requestedAtmos
+        if let quality = answer.requestedQuality {
+            let requestedMix = choices?.qualities.contains { $0.value == quality && $0.isImmersive } == true
+            let requestedMode = answer.requestedAtmos.map { !AddonSetting.Option(value: $0).isOff } ?? false
+            stream.addonAtmosRequested = requestedMix || requestedMode
+            if stream.isAddonAtmosFallback {
+                SourcesLog.d("\(displayName): Atmos requested, provider returned \(stream.format.summary)")
+            }
+        }
         return stream
     }
 

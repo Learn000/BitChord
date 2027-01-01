@@ -1,11 +1,12 @@
+import AudioCache
 import AVFoundation
 import BitChordCore
 
 extension AudioPlayerEngine {
     /// How far ahead of the playhead a copy being swapped in is cued: room to open it and buffer
-    /// there while the playing copy carries on. Doubled each time the playhead gets there first.
+    /// there while the playing copy carries on. Explicit replacements back off after missed cues.
     static let swapLead: TimeInterval = 2
-    /// Time allowed to prepare a swap. An optional upgrade expires without a cut.
+    /// Time per preparation window. Optional upgrades expire without a cut.
     static let swapDeadline: Duration = .seconds(8)
     /// The crossover between the two copies once both are sounding: short enough to hide nothing,
     /// long enough not to click.
@@ -47,21 +48,45 @@ extension AudioPlayerEngine {
 
     /// Keeps the playing copy unless the replacement actually crosses over. Publish its
     /// rendition synchronously with the deck change, before the delegate reads the queue.
-    public func tryUpgrade(to item: PlayableItem, replacing: String, onCommit: @escaping @MainActor () -> Void) async -> Bool {
+    /// `progress` returns the readable byte count if the track still has room for
+    /// another window, or nil to keep the original deadline.
+    public func tryUpgrade(to item: PlayableItem, replacing: String,
+                           progress: (@MainActor () async -> Int64?)? = nil,
+                           onCommit: @escaping @MainActor () -> Void) async -> Bool {
         guard !Task.isCancelled, swapTask == nil, !crossfade.isTransitioning, !hasEnded, !isLoadingItem,
               isPlaying == playWhenReady, !resumeAfterInterruption, !canResumeOnBluetooth,
               currentItem?.id == replacing, active.current?.item.id == replacing, item.id != replacing else { return false }
         lastSwap = nil
         swapGeneration += 1
         let generation = swapGeneration
+        // Sample separately so a slow cache inspection can never hold the standby deck.
+        // A growing, playable prefix earns one extra window without reopening the asset.
+        let deadline = ContinuousClock.now + Self.swapDeadline
+        var advancing = false
+        let sample = Task { @MainActor in
+            guard let progress,
+                  (try? await Task.sleep(until: deadline - Self.swapDeadline / 2, clock: .continuous)) != nil,
+                  let before = await progress(),
+                  (try? await Task.sleep(until: deadline - .milliseconds(250), clock: .continuous)) != nil,
+                  let after = await progress() else { return }
+            advancing = after > before
+        }
         // Opening an AVAsset can outlast the cue loop's deadline, even after cancellation.
         let timeout = Task { [weak self] in
-            guard (try? await Task.sleep(for: Self.swapDeadline)) != nil, let self,
+            guard (try? await Task.sleep(until: deadline, clock: .continuous)) != nil, let self,
                   self.swapGeneration == generation, self.upgradeCompletion != nil else { return }
+            if advancing, self.standby.current?.item.id == item.id, self.isPlaying || !self.playWhenReady {
+                PlaybackLog.debug("upgrade still buffering ahead of playback, allowing one more cue window", about: item.trackID)
+                guard (try? await Task.sleep(until: deadline + Self.swapDeadline, clock: .continuous)) != nil,
+                      self.swapGeneration == generation, self.upgradeCompletion != nil else { return }
+            }
             PlaybackLog.warning("upgrade timed out before handoff, keeping \(replacing)", about: item.trackID)
             self.cancelSwap()
         }
-        defer { timeout.cancel() }
+        defer {
+            sample.cancel()
+            timeout.cancel()
+        }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 upgradeCompletion = { [weak self] landed in
@@ -80,12 +105,15 @@ extension AudioPlayerEngine {
 
     private func finishSwap(_ landed: Bool) {
         let completion = upgradeCompletion
+        let candidate = upgradeAsset
+        upgradeAsset = nil
         upgradeCompletion = nil
         swapTask = nil
         if !landed {
             standby.player.automaticallyWaitsToMinimizeStalling = true
             standby.retire(rate: rate)
             active.volume = 1
+            if let candidate { AudioStreamCache.abandonAsset(candidate) }
         }
         completion?(landed)
     }
@@ -131,8 +159,7 @@ extension AudioPlayerEngine {
         let entry: DeckEntry
         do {
             // An upgrade slot can be reused for a different stream on a later attempt.
-            let source = upgradeCompletion == nil ? nil : item.source
-            entry = try await makeEntry(for: item, on: deck, source: source, preciselyTimed: true)
+            entry = try await makeEntry(for: item, on: deck, preciselyTimed: true, isUpgrade: upgradeCompletion != nil)
         } catch {
             if !Task.isCancelled {
                 PlaybackLog.warning("standby open failed for \(item.id) (code \((error as NSError).code))", about: item.trackID)
@@ -141,7 +168,8 @@ extension AudioPlayerEngine {
         }
         var lead = Self.swapLead
         var cue: TimeInterval?
-        while ContinuousClock.now < deadline {
+        // Optional upgrades have their own watchdog, including during the asset open.
+        while upgradeCompletion != nil || ContinuousClock.now < deadline {
             guard !Task.isCancelled, currentItem?.id == replacing, deck === standby else { return false }
             if entry.playerItem.status == .failed || (cue != nil && deck.isIdle) { return false }
             let session = active
@@ -172,8 +200,9 @@ extension AudioPlayerEngine {
             if let target = cue, deck.current === entry, target - at <= lead + 1 {
                 let late = at - (target - latency)
                 if late >= Self.swapSlack || (late >= 0 && !deck.isReadyToPlay) {
-                    // The playhead got there first: cue further ahead.
-                    lead = min(lead * 2, 6)
+                    // A six-second third cue would already be past the first upgrade
+                    // deadline. Give a late preroll a chance to land inside that window.
+                    lead = upgradeCompletion == nil ? min(lead * 2, 6) : Self.swapLead
                     cue = nil
                     continue
                 }
@@ -240,10 +269,11 @@ extension AudioPlayerEngine {
         deck.player.automaticallyWaitsToMinimizeStalling = true
         // Where the copy stands against the playing one as the fade begins: the swap's position,
         // pinned by the tests and the first thing to read in the log when a swap is heard to repeat.
-        let skew = deck.position - session.position
+        let incomingPosition = deck.position
+        let skew = incomingPosition - session.position
         PlaybackLog.info("swap crossover: the copy is \(Int((abs(skew) * 1_000).rounded()))ms \(skew < 0 ? "behind" : "ahead of") the playing one, "
             + (inStep ? "started in step by the host clock" : "started by the measured latency"), about: entry.item.trackID)
-        logClock("the swap's crossover", on: deck)
+        logClock("the swap's crossover", on: deck, at: incomingPosition)
         let steps = 8
         for step in 1...steps {
             let progress = Double(step) / Double(steps)

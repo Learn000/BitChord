@@ -14,6 +14,9 @@ final class SkipLearningTests: XCTestCase {
     func testASkippedSongIsNotOfferedAgainButFillsAnOtherwiseEmptyBatch() async throws {
         var learning = SkipLearning()
         learning.recordSkip(song("bad", "Artist A"))
+        XCTAssertFalse(learning.isSkipped(song("bad", "Artist A")),
+                       "one skip may just mean not now")
+        learning.recordSkip(song("bad", "Artist A"))
         let radio = FakeRadioSource()
         radio.setStation("seed", [song("bad", "Artist A"), song("good", "Artist B")])
         let seed = song("seed", "Seed Artist")
@@ -32,6 +35,7 @@ final class SkipLearningTests: XCTestCase {
 
     func testTheSameRecordingUnderAnotherIdIsAlsoSkipped() async throws {
         var learning = SkipLearning()
+        learning.recordSkip(Song(videoId: "audio", title: "Kesariya", artist: "Arijit Singh"))
         learning.recordSkip(Song(videoId: "audio", title: "Kesariya", artist: "Arijit Singh"))
         let radio = FakeRadioSource()
         radio.setStation("seed", [
@@ -69,10 +73,23 @@ final class SkipLearningTests: XCTestCase {
         XCTAssertEqual(picked.map(\.videoId), ["s1", "g1"])
     }
 
+    func testSkipRecordsExpireAfterAMonth() {
+        var learning = SkipLearning()
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        learning.recordSkip(song("bad", "Artist A"), at: start)
+        learning.recordSkip(song("bad", "Artist A"), at: start)
+        XCTAssertTrue(learning.isSkipped(song("bad", "Artist A"), at: start))
+        let later = start.addingTimeInterval(SkipLearning.recordLifetime + 1)
+        XCTAssertFalse(learning.isSkipped(song("bad", "Artist A"), at: later))
+        learning.pruneExpired(at: later)
+        XCTAssertTrue(learning.isEmpty)
+    }
+
     @MainActor
     func testLearningPersistsAcrossStores() {
         let defaults = UserDefaults(suiteName: "skip-learning-tests-\(UUID().uuidString)")!
         let store = SkipLearningStore(defaults: defaults)
+        store.recordSkip(song("bad", "Artist A"))
         store.recordSkip(song("bad", "Artist A"))
         let relaunched = SkipLearningStore(defaults: defaults)
         XCTAssertTrue(relaunched.learning.isSkipped(song("bad", "Artist A")))
@@ -102,7 +119,11 @@ final class SkipLearningTests: XCTestCase {
         controller.noteUserSkip(positionMs: SkipLearning.quickSkipThresholdMs + 1, isPlaying: true)
         XCTAssertTrue(store.learning.isEmpty)
 
-        // A quick skip of the sounding suggestion is learned.
+        // A quick skip of the sounding suggestion is recorded, but one skip
+        // does not keep it out yet; the second quick skip does.
+        controller.noteUserSkip(positionMs: 3_000, isPlaying: true)
+        XCTAssertFalse(store.learning.isEmpty)
+        XCTAssertFalse(store.learning.isSkipped(testSong("suggestion")))
         controller.noteUserSkip(positionMs: 3_000, isPlaying: true)
         XCTAssertTrue(store.learning.isSkipped(testSong("suggestion")))
 

@@ -562,6 +562,25 @@ public final class PlaybackQueueController {
         return .done
     }
 
+    /// End the personal queue, including the playing item. A shared session owns its
+    /// own timeline and must never clear the personal restart snapshot.
+    @discardableResult
+    public func stopAndClearQueue() -> QueueEditResult {
+        guard !party.inParty, !controlsLocked else { return .refusedByHost }
+        guard !state.isEmpty else { return .ignored }
+        playRequestGeneration += 1
+        shuffleOriginal.removeAll()
+        repeatAllStash.removeAll()
+        repeatAllStashSeed = nil
+        sessionSongHistory.removeAll()
+        sleepTimer?.cancel()
+        isPlaying = false
+        // The empty transition stops the engine, cancels AutoPlay and clears both
+        // restart files on the same ordered writer as any outstanding checkpoint.
+        commit([], currentIndex: 0, change: .init(reason: .queueEdit, playback: .pause, force: true))
+        return .done
+    }
+
     /// "Next" (the button, the lock screen, a headset, CarPlay). Repeat-all wraps to the top.
     @discardableResult
     public func skipToNext() -> QueueEditResult {
@@ -633,7 +652,8 @@ public final class PlaybackQueueController {
         // taking the dislike back forgets it again.
         if !party.inParty, let current = state.currentSong, current.videoId == videoId {
             if previousStatus != .dislike, current.fromAutoplay {
-                skipLearningStore?.recordSkip(current)
+                // Explicit, unlike a quick skip's possible "not now": blocks at once.
+                skipLearningStore?.recordSkip(current, weight: SkipLearning.songSkipThreshold)
             } else if previousStatus == .dislike {
                 skipLearningStore?.forget(current)
             }

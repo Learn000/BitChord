@@ -5,6 +5,20 @@ import BitChordCore
 import PlaybackPolicy
 
 extension AudioPlayerEngine {
+    /// Once the entire timeline is gone, neither deck can reuse its assets. Cancelling
+    /// the task awaiting loadTracks alone leaves AVFoundation requesting more ranges.
+    public func stopAndDiscardQueue() {
+        stop()
+        preloadGeneration += 1
+        preloadingItemID = nil
+        for flight in openingAudio.values { flight.task.cancel() }
+        openingAudio.removeAll()
+        for opened in openedAudio.values {
+            AudioStreamCache.abandonAsset(opened.asset)
+        }
+        openedAudio.removeAll()
+    }
+
     // MARK: - Opening items
 
     /// Opens `item` on the session deck at `start`. `reason` nil is a retry of the same item
@@ -20,6 +34,7 @@ extension AudioPlayerEngine {
         loadTask?.cancel()
         preloadTask?.cancel()
         active.clear()
+        openingSeekTarget = nil
         position = start
         isLoadingItem = true
         // Timed only when it is meant to play (a paused restore would time the listener), and a
@@ -49,11 +64,21 @@ extension AudioPlayerEngine {
                 guard generation == self.loadGeneration, deck === self.active else { return }
                 let opened = TrackLog.ms(since: opening)
                 var at = start
-                if self.skipSilence, start <= 0.05, let lead = await self.leadingSkipTarget(for: item.id) {
+                if self.openingSeekTarget == nil, self.skipSilence, start <= 0.05, let lead = await self.leadingSkipTarget(for: item.id) {
                     at = lead
                 }
-                PlaybackLog.debug("\(item.id) opened in \(opened)ms (source and tracks); starting at \(at)s", about: item.trackID)
                 guard generation == self.loadGeneration, deck === self.active else { return }
+                // A seek can arrive during either await. Consume it only for this open and
+                // reuse the resolved asset if a mid-track start needs precise timing.
+                if let target = self.openingSeekTarget {
+                    self.openingSeekTarget = nil
+                    if target > 0, !entry.isPreciselyTimed {
+                        self.openItem(item, at: target, reason: nil)
+                        return
+                    }
+                    at = target
+                }
+                PlaybackLog.debug("\(item.id) opened in \(opened)ms (source and tracks); starting at \(at)s", about: item.trackID)
                 deck.rate = self.rate
                 deck.volume = 1
                 #if os(iOS)
@@ -63,9 +88,8 @@ extension AudioPlayerEngine {
                 #endif
                 if self.playWhenReady { deck.play() } else { deck.pause() }
                 deck.setCurrent(entry, at: at)
-                self.position = at
                 self.isLoadingItem = false
-                self.entryBecameCurrent(entry)
+                self.entryBecameCurrent(entry, startingAt: at)
             } catch is CancellationError {
                 return
             } catch {
@@ -81,25 +105,31 @@ extension AudioPlayerEngine {
     /// the DSP chain call for one (see ``desiredSignalPath(for:on:)``).
     /// `preciselyTimed` for an entry that will be sought mid-song straight away.
     func makeEntry(for item: PlayableItem, on deck: PlaybackDeck, source: PlayableItem.Source? = nil,
-                   joined: AudioOpenFlight? = nil, preciselyTimed: Bool = false) async throws -> DeckEntry {
-        let opened = try await openAudio(for: item, source: source, joined: joined)
+                   joined: AudioOpenFlight? = nil, preciselyTimed: Bool = false, isUpgrade: Bool = false) async throws -> DeckEntry {
+        // An optional upgrade owns a fresh asset. Never abandon a preload that another deck joined.
+        let opened = try await openAudio(for: item, source: isUpgrade ? item.source : source, joined: joined)
         try Task.checkCancellation()
         // An HLS asset has no asset-level tracks (they live on the player item's variants), so an
         // empty list only means "no audio" for a non-playlist asset.
         var asset = opened.asset
+        if isUpgrade { upgradeAsset = asset }
         // Tracks and precise-timing load in parallel: serially, each waits on
         // the resource loader's first chunked ranges before the item exists.
         async let loadedTracks = asset.loadTracks(withMediaType: .audio)
         async let loadedPrecise = try? await asset.load(.providesPreciseDurationAndTiming)
         var track = try await loadedTracks.first
+        try Task.checkCancellation()
         guard track != nil || asset.isStreamingPlaylist else { throw PlaybackSourceError.noAudioTrack }
         let loadedPreciseValue = await loadedPrecise
         var isPrecise = asset.isStreamingPlaylist || loadedPreciseValue == true
         if preciselyTimed, !isPrecise {
+            try Task.checkCancellation()
             asset = AudioStreamCache.preciselyTimed(asset)
+            if isUpgrade { upgradeAsset = asset }
             track = try await asset.loadTracks(withMediaType: .audio).first
             isPrecise = true
         }
+        try Task.checkCancellation()
         let format = if let track { await AudioTrackFormat.load(track) } else { AudioTrackFormat() }
         try Task.checkCancellation()
         let playerItem = AVPlayerItem(asset: asset)
@@ -237,6 +267,7 @@ extension AudioPlayerEngine {
         duration = item.duration ?? 0
         hasEnded = false
         lastError = nil
+        statsTask?.cancel()
         stats = nil
         signalPath = nil
         // A resolved clip never carries over to the next item: a stale clip under a changed
@@ -272,10 +303,12 @@ extension AudioPlayerEngine {
     }
 
     /// The part of becoming current that needs the loaded entry.
-    func entryBecameCurrent(_ entry: DeckEntry) {
+    func entryBecameCurrent(_ entry: DeckEntry, startingAt start: TimeInterval? = nil) {
         guard entry.item.id == currentItem?.id else { return }
         if let length = entry.duration { duration = length }
-        position = active.position
+        // A fresh start already has a position. Reading currentTime() during a queue advance
+        // can block the main actor on AVFoundation. Live handoffs still need the deck clock.
+        position = start ?? active.position
         signalPath = entry.signalPath
         publishPipelineFacts(for: entry)
         #if os(iOS)
@@ -376,6 +409,11 @@ extension AudioPlayerEngine {
             active.removeQueued()
             return
         }
+        if case .unavailable = next.source {
+            preloadTask?.cancel()
+            active.removeQueued()
+            return
+        }
         guard let currentEntry = active.current, currentEntry.item.id == currentItem?.id else { return }
         if let queued = active.queued, queued.item.id == next.id { return }
         // Every refresh of the queue asks again; restarting an open that is already under way for
@@ -392,7 +430,9 @@ extension AudioPlayerEngine {
             // Done, one way or another: the next refresh may start it again (a failed open is retried).
             defer { if generation == self.preloadGeneration { self.preloadingItemID = nil } }
             do {
-                let entry = try await self.makeEntry(for: next, on: deck)
+                let entry = try await StreamRequest.$isReadAhead.withValue(true) {
+                    try await self.makeEntry(for: next, on: deck)
+                }
                 guard self.upcomingItem?.id == next.id, deck === self.active, deck.current === currentEntry else { return }
                 if self.skipSilence, let target = self.silenceMaps[next.id]?.startPosition(policy: self.configuration.skipSilencePolicy) {
                     // Pre-seeked while queued, so the gapless advance lands past the silent intro.
@@ -503,11 +543,11 @@ extension AudioPlayerEngine {
     }
 
     /// AVQueuePlayer can stay in .playing across the boundary without delivering audio.
-    /// Check once after preroll. Quiet recordings still deliver frames, and direct output
-    /// deliberately has no tap. Neither is evidence of a failed start.
+    /// Check direct playback as soon as it starts. A processing tap needs time to deliver
+    /// frames before its count is meaningful, even for a quiet recording.
     private func recoverSilentAdvance(_ entry: DeckEntry, on deck: PlaybackDeck) -> Bool {
-        guard entry.pendingGaplessCheck, position >= 1.5, deck.isPlaying,
-              deck.player.currentItem === entry.playerItem else { return false }
+        guard entry.pendingGaplessCheck, entry.signalPath == .bitTransparent || position >= 1.5,
+              deck.isPlaying, deck.player.currentItem === entry.playerItem else { return false }
         entry.pendingGaplessCheck = false
         let frames = entry.tap?.processedFrameCount
         PlaybackLog.debug(
@@ -515,10 +555,18 @@ extension AudioPlayerEngine {
                 + "volume=\(deck.player.volume) muted=\(deck.player.isMuted)",
             about: entry.item.trackID
         )
-        guard frames == 0, position < 3, playWhenReady, !hasEnded, !entry.hasFailed,
+        guard position < 3, playWhenReady, !hasEnded, !entry.hasFailed,
               entry.playerItem.status == .readyToPlay, !deck.player.isMuted, deck.player.volume > 0,
               !deck.player.isExternalPlaybackActive, swapTask == nil, !crossfade.isTransitioning else { return false }
-        guard entry.disabledAudioTrack != nil else { return false }
+        guard entry.signalPath == .bitTransparent || frames == 0,
+              let track = entry.disabledAudioTrack else { return false }
+        if entry.signalPath == .bitTransparent {
+            // Direct playback has no frame counter. Restore only a demonstrably disabled
+            // sole audio track, keeping the playhead and the queued successor intact.
+            track.isEnabled = true
+            PlaybackLog.warning("Re-enabled the only audio track after a direct gapless advance", about: entry.item.trackID)
+            return false
+        }
         // Rebuild the item from the same source. A reopen is not an advance, so this cannot
         // retry in a loop or announce a second play to the queue.
         PlaybackLog.warning("Gapless start delivered no frames and the only audio track is disabled. Reopening.", about: entry.item.trackID)
@@ -526,9 +574,9 @@ extension AudioPlayerEngine {
         return true
     }
 
-    func positionTick(_ deck: PlaybackDeck) {
+    func positionTick(_ deck: PlaybackDeck, at time: CMTime) {
         guard deck === active, let entry = deck.current, entry.item.id == currentItem?.id else { return }
-        position = deck.position
+        position = deck.position(at: time)
         if recoverSilentAdvance(entry, on: deck) { return }
         logClockStarted(on: deck)
         if let length = entry.duration, abs(length - duration) > 0.01 {
@@ -545,10 +593,11 @@ extension AudioPlayerEngine {
 extension AudioPlayerEngine {
     /// The player's clock and what stands between it and the listener, at a start or after a seek.
     /// Then, once the clock moves, how long the player said it was playing before it did.
-    func logClock(_ moment: String, on deck: PlaybackDeck) {
+    func logClock(_ moment: String, on deck: PlaybackDeck, at sample: TimeInterval) {
         guard let entry = deck.current else { return }
+        // Reuse the caller's position. Even a diagnostic currentTime() can stall a queue advance.
         let timebase = entry.playerItem.timebase.map { String(format: "%.3f", CMTimebaseGetTime($0).seconds) } ?? "none"
-        var line = "clock at \(moment): player \(String(format: "%.3f", deck.player.currentTime().seconds))s, timebase \(timebase)s"
+        var line = "clock at \(moment): position \(String(format: "%.3f", sample))s, timebase \(timebase)s"
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         let route = session.currentRoute.outputs.map(\.portType.rawValue).joined(separator: "+")
@@ -562,14 +611,19 @@ extension AudioPlayerEngine {
             let precise = (try? await asset.load(.providesPreciseDurationAndTiming)).map { $0 ? "on" : "off" } ?? "unknown"
             PlaybackLog.info(reading + ", precise timing \(precise)", about: track)
         }
-        clockWatch = deck.isPlaying ? (entry: entry, from: deck.position, since: ContinuousClock.now, after: moment) : nil
+        clockWatch = deck.isPlaying ? (entry: entry, from: sample, since: ContinuousClock.now, after: moment) : nil
     }
 
     func logClockStarted(on deck: PlaybackDeck) {
-        guard let watch = clockWatch, deck.position != watch.from else { return }
+        guard let watch = clockWatch, position != watch.from else { return }
         clockWatch = nil
         guard watch.entry === deck.current else { return }
-        let waited = TrackLog.ms(since: watch.since) - Int64(((deck.position - watch.from) * 1_000).rounded())
+        #if os(iOS)
+        // The system extrapolates from the rate we published before preroll.
+        // Anchor it again once the item's media time actually starts advancing.
+        if #available(iOS 18.0, *), musicHaptics.hasPublishedRecording { publishNowPlaying() }
+        #endif
+        let waited = TrackLog.ms(since: watch.since) - Int64(((position - watch.from) * 1_000).rounded())
         PlaybackLog.info("clock started \(max(waited, 0))ms after the player said it was playing, at \(watch.after)", about: watch.entry.item.trackID)
     }
 }
