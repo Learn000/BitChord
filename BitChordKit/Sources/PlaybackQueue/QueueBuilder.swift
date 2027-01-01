@@ -57,8 +57,8 @@ public enum QueueBuilder {
             if taken.contains(where: { isSameRecording($0, candidate) }) { continue }
 
             let artists = artistSet(candidate.artist)
-            if artists.contains(where: {
-                artistCapOverrides[$0].map { (overrideCounts[$0] ?? 0) >= $0 } ?? false
+            if artists.contains(where: { artist in
+                artistCapOverrides[artist].map { cap in (overrideCounts[artist] ?? 0) >= cap } ?? false
             }) { continue }
             if let key = artists.min() {
                 // A demoted artist (quickly skipped often, see SkipLearning) gets less
