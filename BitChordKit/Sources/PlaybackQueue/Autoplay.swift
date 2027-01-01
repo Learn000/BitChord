@@ -59,7 +59,12 @@ public struct AutoplayLoader: Sendable {
     ///
     /// An empty result (no YouTube seed, or nothing new in the mix) is not an error; a failed radio
     /// request throws.
-    public func loadTracks(existing: [Song], seedSong: Song, limit: Int = maxQueuedAutoplay) async throws -> [Song] {
+    public func loadTracks(
+        existing: [Song],
+        seedSong: Song,
+        limit: Int = maxQueuedAutoplay,
+        skipLearning: SkipLearning = SkipLearning()
+    ) async throws -> [Song] {
         guard let seed = await source.youtubeSeed(for: seedSong) else { return [] }
         let related = try await source.radio(seedVideoId: seed)
         // Head of the list first (see ``similarHeadCount(limit:)``); only when the head cannot
@@ -73,7 +78,7 @@ public struct AutoplayLoader: Sendable {
         // head, then the tail the same way. It only reorders — if there are not enough in the
         // seed's language the batch fills from the rest of the list, never an empty queue.
         let seedScript = Script.of(seedSong)
-        let tiers: [[Song]] = seedScript == nil
+        let scriptTiers: [[Song]] = seedScript == nil
             ? [head, tail]
             : [
                 head.filter { Script.of($0) == seedScript },
@@ -81,6 +86,32 @@ public struct AutoplayLoader: Sendable {
                 tail.filter { Script.of($0) == seedScript },
                 tail.filter { Script.of($0) != seedScript },
             ]
+        // Skip learning, soft like the language preference: a quickly-skipped song is
+        // not offered again and an often-skipped artist goes to the back of the batch,
+        // but only as order — if nothing else can fill the batch, skipped material
+        // fills it rather than leaving the queue empty.
+        var ordinary: [[Song]] = []
+        var demoted: [[Song]] = []
+        var skipped: [Song] = []
+        for tier in scriptTiers {
+            var offeredOrdinary: [Song] = []
+            var offeredDemoted: [Song] = []
+            for song in tier {
+                if skipLearning.isSkipped(song) {
+                    skipped.append(song)
+                } else if skipLearning.isDemoted(song, seedSong: seedSong) {
+                    offeredDemoted.append(song)
+                } else {
+                    offeredOrdinary.append(song)
+                }
+            }
+            ordinary.append(offeredOrdinary)
+            demoted.append(offeredDemoted)
+        }
+        // Demoted artists go to the back of the whole batch, after every ordinary
+        // tier; skipped songs only fill what nothing else could.
+        let tiers = ordinary + demoted + [skipped]
+        let demotedCaps = skipLearning.demotedArtistCaps(seedSong: seedSong)
         var picked: [Song] = []
         var artistCounts: [String: Int] = [:]
         for tier in tiers where picked.count < limit {
@@ -89,7 +120,8 @@ public struct AutoplayLoader: Sendable {
                 candidates: tier,
                 limit: limit - picked.count,
                 seedArtistSong: seedSong,
-                artistCounts: artistCounts
+                artistCounts: artistCounts,
+                artistCapOverrides: demotedCaps
             )
             for song in batch {
                 if let key = QueueBuilder.artistSet(song.artist).min() {

@@ -486,7 +486,11 @@ final class AppModel {
             lastPlayed: .standard(),
             partyStash: .standard(),
             radioSource: InnerTubeRadioSource(repository: repository),
-            sleepTimer: SleepTimer()
+            sleepTimer: SleepTimer(),
+            skipLearningStore: SkipLearningStore(
+                defaults: launch.integratesWithSystem && !launch.isUITest
+                    ? .standard
+                    : UserDefaults(suiteName: "skip-learning-ephemeral") ?? .standard)
         )
         let resolver = streamResolver
         let sources = PlaybackSourceFactory(

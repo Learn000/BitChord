@@ -29,7 +29,8 @@ public enum QueueBuilder {
         candidates: [Song],
         limit: Int,
         seedArtistSong: Song? = nil,
-        artistCounts: [String: Int] = [:]
+        artistCounts: [String: Int] = [:],
+        artistCapOverrides: [String: Int] = [:]
     ) -> [Song] {
         var taken = existing
         // Counts carried in from earlier tiers of the same batch, so the per-artist cap is
@@ -40,6 +41,9 @@ public enum QueueBuilder {
         // original track instead of the one now playing.
         let seedArtists = (seedArtistSong ?? existing.last).map { artistSet($0.artist) } ?? []
         var out: [Song] = []
+        // Demoted-artist counts by every name in the credit, not just the counting
+        // key below: "Aaa & Demoted" and "Bbb & Demoted" are both Demoted's tracks.
+        var overrideCounts: [String: Int] = [:]
 
         // A mix pairs all but every track with its own music-video upload — the same recording
         // under a different id, titled far enough apart ("Dildaara (Stand By Me)" against "Lyrical
@@ -53,13 +57,22 @@ public enum QueueBuilder {
             if taken.contains(where: { isSameRecording($0, candidate) }) { continue }
 
             let artists = artistSet(candidate.artist)
+            if artists.contains(where: {
+                artistCapOverrides[$0].map { (overrideCounts[$0] ?? 0) >= $0 } ?? false
+            }) { continue }
             if let key = artists.min() {
-                let cap = artists.contains(where: seedArtists.contains) ? seedArtistLimit : perArtistLimit
+                // A demoted artist (quickly skipped often, see SkipLearning) gets less
+                // room than the ordinary cap, never more: overrides only ever lower it.
+                let ordinary = artists.contains(where: seedArtists.contains) ? seedArtistLimit : perArtistLimit
+                let cap = min(ordinary, artistCapOverrides[key] ?? ordinary)
                 let played = perArtist[key] ?? 0
                 if played >= cap { continue }
                 perArtist[key] = played + 1
             }
 
+            for artist in artists where artistCapOverrides[artist] != nil {
+                overrideCounts[artist, default: 0] += 1
+            }
             taken.append(candidate)
             out.append(candidate)
         }

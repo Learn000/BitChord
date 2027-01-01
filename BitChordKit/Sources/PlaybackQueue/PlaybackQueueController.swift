@@ -74,6 +74,7 @@ public final class PlaybackQueueController {
     private let lastPlayed: LastPlayedStore?
     private let partyStash: PartyPersonalQueueStash?
     private let autoplayLoader: AutoplayLoader?
+    private let skipLearningStore: SkipLearningStore?
 
     // Test seams.
     @ObservationIgnored var shuffler: QueueShuffle.Shuffler = QueueShuffle.randomShuffler
@@ -127,18 +128,21 @@ public final class PlaybackQueueController {
     ///   - partyStash: the personal queue put aside during a party.
     ///   - radioSource: where AutoPlay and "Start radio" get related songs; nil disables both.
     ///   - sleepTimer: consulted when a track finishes ("end of this track").
+    ///   - skipLearningStore: quick-skip taste memory for radio/AutoPlay; nil learns nothing.
     public init(
         settings: AppSettings,
         lastPlayed: LastPlayedStore? = nil,
         partyStash: PartyPersonalQueueStash? = nil,
         radioSource: (any AutoplayRadioSource)? = nil,
-        sleepTimer: SleepTimer? = nil
+        sleepTimer: SleepTimer? = nil,
+        skipLearningStore: SkipLearningStore? = nil
     ) {
         self.settings = settings
         self.lastPlayed = lastPlayed
         self.partyStash = partyStash
         self.autoplayLoader = radioSource.map(AutoplayLoader.init(source:))
         self.sleepTimer = sleepTimer
+        self.skipLearningStore = skipLearningStore
         // Shuffle and repeat are restored from settings on launch; the queue itself by restore().
         state = PlaybackQueueState(repeatMode: settings.repeatMode, shuffleEnabled: settings.shuffleEnabled)
     }
@@ -194,6 +198,8 @@ public final class PlaybackQueueController {
     public func playFrom(_ songs: [Song], index: Int, source: QueueSource) -> QueueEditResult {
         playRequestGeneration += 1
         guard !controlsLocked else { return .refusedByHost }
+        // Chosen by hand: wanted again, whatever an earlier quick skip said.
+        if songs.indices.contains(index) { skipLearningStore?.forget(songs[index]) }
         let fresh = songs.map(\.freshEntry)
         if party.inParty {
             guard fresh.indices.contains(index) else { return .ignored }
@@ -229,6 +235,7 @@ public final class PlaybackQueueController {
     public func playSong(_ song: Song, source: QueueSource) -> QueueEditResult {
         playRequestGeneration += 1
         guard !controlsLocked else { return .refusedByHost }
+        skipLearningStore?.forget(song)
         let queue = QueueCoordinator.buildOneOffQueue(
             currentTimeline: state.songs,
             currentIndex: state.currentIndex,
@@ -303,7 +310,7 @@ public final class PlaybackQueueController {
 
         let related: [Song]
         do {
-            related = try await autoplayLoader.loadTracks(existing: [seed], seedSong: seed, limit: AutoplayLoader.initialStationTracks)
+            related = try await autoplayLoader.loadTracks(existing: [seed], seedSong: seed, limit: AutoplayLoader.initialStationTracks, skipLearning: effectiveSkipLearning)
         } catch {
             DebugLog.w("PlaybackQueue", "radio for \(song.videoId) failed", error: error)
             return request == playRequestGeneration ? .failed : .superseded
@@ -344,7 +351,7 @@ public final class PlaybackQueueController {
 
         let related: [Song]
         do {
-            related = try await autoplayLoader.loadTracks(existing: [seed], seedSong: seed, limit: AutoplayLoader.initialStationTracks)
+            related = try await autoplayLoader.loadTracks(existing: [seed], seedSong: seed, limit: AutoplayLoader.initialStationTracks, skipLearning: effectiveSkipLearning)
         } catch {
             TrackLog.w("PlaybackQueue", "station failed", error: error, about: current.videoId)
             return .failed
@@ -438,6 +445,7 @@ public final class PlaybackQueueController {
     private func queue(_ songs: [Song], next: Bool, startIfEmpty: Bool) -> QueueEditResult {
         guard !songs.isEmpty else { return .ignored }
         guard !controlsLocked else { return .refusedByHost }
+        songs.forEach { skipLearningStore?.forget($0) }
         if startIfEmpty, state.isEmpty {
             return play(songs, index: 0)
         }
@@ -477,6 +485,7 @@ public final class PlaybackQueueController {
         guard let plan = QueueCoordinator.jumpPlan(timeline: state.songs, currentIndex: state.currentIndex, targetIndex: index) else {
             return .ignored
         }
+        skipLearningStore?.forget(state.songs[index])
         onLocalIntent?()
         commit(plan.timeline, currentIndex: plan.startIndex, change: .init(reason: .jump, playback: .play, force: true))
         return .done
@@ -563,6 +572,29 @@ public final class PlaybackQueueController {
         return .done
     }
 
+    /// The listener pressed next. Learns from it only when it is a quick skip of a
+    /// sounding AutoPlay suggestion: a track the listener chose by hand (context,
+    /// playlist, user queue) teaches nothing, a track that has not sounded yet may
+    /// be stalled or failed rather than disliked, and a party's queue is not this
+    /// listener's taste to learn from. Call before the skip moves the queue, with
+    /// the engine's real position and play state.
+    public func noteUserSkip(positionMs: Int64, isPlaying: Bool) {
+        guard !party.inParty, isPlaying,
+              positionMs >= SkipLearning.quickSkipMinimumMs,
+              positionMs <= SkipLearning.quickSkipThresholdMs,
+              let current = state.currentSong, current.fromAutoplay,
+              // A press with nowhere to go (last row, repeat-all on one song) is
+              // not a skip: the song keeps playing and nothing is learned.
+              let next = state.nextIndex, next != state.currentIndex else { return }
+        skipLearningStore?.recordSkip(current)
+    }
+
+    /// The listener liked or otherwise chose `song` by hand outside the queue's own
+    /// intents: forget any quick-skip record of it.
+    public func forgetSkipLearning(for song: Song) {
+        skipLearningStore?.forget(song)
+    }
+
     /// "Previous": back to the previous track within the first ``restartThresholdMs`` of a track,
     /// otherwise back to the start of this one.
     ///
@@ -597,6 +629,15 @@ public final class PlaybackQueueController {
     /// song that's playing skips it. See ``DislikeSkipPolicy``.
     @discardableResult
     public func dislikeToggled(previousStatus: LikeStatus, videoId: String) -> Bool {
+        // A dislike of a playing suggestion is the explicit form of a quick skip;
+        // taking the dislike back forgets it again.
+        if !party.inParty, let current = state.currentSong, current.videoId == videoId {
+            if previousStatus != .dislike, current.fromAutoplay {
+                skipLearningStore?.recordSkip(current)
+            } else if previousStatus == .dislike {
+                skipLearningStore?.forget(current)
+            }
+        }
         guard DislikeSkipPolicy.shouldSkip(previousStatus: previousStatus, targetVideoId: videoId, currentVideoId: state.currentSong?.videoId) else {
             return false
         }
@@ -1014,6 +1055,12 @@ public final class PlaybackQueueController {
 
     // MARK: - AutoPlay
 
+    /// The taste memory a load may use: none in a party, where the queue is
+    /// everyone's and one listener's skips must not shape it.
+    private var effectiveSkipLearning: SkipLearning {
+        party.inParty ? SkipLearning() : (skipLearningStore?.learning ?? SkipLearning())
+    }
+
     /// Tops the queue back up to ``AutoplayLoader/maxQueuedAutoplay`` suggestions ahead of the
     /// playing track.
     private func isPlaylistContext(_ song: Song) -> Bool {
@@ -1107,7 +1154,7 @@ public final class PlaybackQueueController {
                 + (settings.dontRepeatSuggestions ? sessionSongHistory : [])
             var resolved: [Song] = []
             do {
-                resolved = try await autoplayLoader.loadTracks(existing: existing, seedSong: seedSong, limit: remaining)
+                resolved = try await autoplayLoader.loadTracks(existing: existing, seedSong: seedSong, limit: remaining, skipLearning: effectiveSkipLearning)
             } catch {
                 TrackLog.w("PlaybackQueue", "autoplay failed", error: error, about: current.videoId)
             }

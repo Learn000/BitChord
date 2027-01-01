@@ -667,7 +667,17 @@ final class PlayerController {
     /// With the experimental manual crossfade on, the next track is prepared while this one
     /// keeps sounding and the skip blends into it; off, it cuts exactly as before.
     @discardableResult
-    func next() -> Bool {
+    func next(learnFromSkip: Bool = true) -> Bool {
+        // Learn from a quick skip of a sounding suggestion (the queue decides what
+        // counts). A press while a blended skip is already preparing is aimed at
+        // that pending row, not at the song still sounding, so it teaches nothing;
+        // nor does the automatic blocked-artist skip, nor a press while the engine
+        // still sounds the previous row and the queue has already moved on.
+        if learnFromSkip, validPendingManualSkip() == nil, !controlsLocked,
+           let current = currentSong,
+           engine.currentItem.map({ PlaybackSourceFactory.baseItemID($0.id) }) == Self.itemID(for: current) {
+            queue.noteUserSkip(positionMs: Int64(engine.position * 1_000), isPlaying: engine.isPlaying)
+        }
         if let target = manualSkipTarget(forward: true) {
             return beginManualSkip(to: target, forward: true)
         }
@@ -864,6 +874,7 @@ final class PlayerController {
             return likeStatus(of: song)
         }
         let next: LikeStatus = likeStatus(of: song) == .like ? .indifferent : .like
+        if next == .like { queue.forgetSkipLearning(for: song) }
         setLike(next, for: song)
         return next
     }
@@ -928,7 +939,7 @@ final class PlayerController {
     private func skipBlockedArtistSongIfNeeded() {
         guard let song = currentSong, BlockedArtists.isBlocked(song), !controlsLocked else { return }
         consecutiveBlockedSkips += 1
-        guard consecutiveBlockedSkips <= max(queue.state.songs.count, 1), next() else {
+        guard consecutiveBlockedSkips <= max(queue.state.songs.count, 1), next(learnFromSkip: false) else {
             consecutiveBlockedSkips = 0
             engine.pause()
             endStartPlaybackBackgroundTask()
