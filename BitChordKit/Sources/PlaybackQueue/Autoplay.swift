@@ -35,6 +35,17 @@ public struct AutoplayLoader: Sendable {
     /// it up.
     public static let initialStationTracks = 24
 
+    /// How much of the head of YouTube's list a batch may draw from before it is allowed to look
+    /// further down. The head is the most similar end of the mix; taking a batch from the whole
+    /// list let AutoPlay drift away from the seed as the queue turned over. Sized off the batch
+    /// it feeds (15 for a 10-track top-up, 36 for a 24-track station) with room for the
+    /// de-duplication and artist caps in ``QueueBuilder`` to discard some of the head without
+    /// starving the batch. This is the one knob for "more similar": smaller is closer, larger is
+    /// more varied, and `Int.max` restores the old whole-list behaviour.
+    static func similarHeadCount(limit: Int) -> Int {
+        max(15, limit + max(5, limit / 2))
+    }
+
     public let source: any AutoplayRadioSource
 
     public init(source: any AutoplayRadioSource) {
@@ -51,13 +62,91 @@ public struct AutoplayLoader: Sendable {
     public func loadTracks(existing: [Song], seedSong: Song, limit: Int = maxQueuedAutoplay) async throws -> [Song] {
         guard let seed = await source.youtubeSeed(for: seedSong) else { return [] }
         let related = try await source.radio(seedVideoId: seed)
-        return QueueBuilder.extend(existing: existing, candidates: related, limit: limit).map { song in
+        // Head of the list first (see ``similarHeadCount(limit:)``); only when the head cannot
+        // fill the batch — everything in it already queued, played, or capped out — does the
+        // batch reach further down, so the queue never starves and nothing repeats while the
+        // head still has something new.
+        let head = Array(related.prefix(Self.similarHeadCount(limit: limit)))
+        let tail = Array(related.dropFirst(head.count))
+        // Language preference, soft: within the head, tracks written in the seed's script
+        // (Hebrew title for a Hebrew seed, Latin for Latin, …) go first; then the rest of the
+        // head, then the tail the same way. It only reorders — if there are not enough in the
+        // seed's language the batch fills from the rest of the list, never an empty queue.
+        let seedScript = Script.of(seedSong)
+        let tiers: [[Song]] = seedScript == nil
+            ? [head, tail]
+            : [
+                head.filter { Script.of($0) == seedScript },
+                head.filter { Script.of($0) != seedScript },
+                tail.filter { Script.of($0) == seedScript },
+                tail.filter { Script.of($0) != seedScript },
+            ]
+        var picked: [Song] = []
+        var artistCounts: [String: Int] = [:]
+        for tier in tiers where picked.count < limit {
+            let batch = QueueBuilder.extend(
+                existing: existing + picked,
+                candidates: tier,
+                limit: limit - picked.count,
+                seedArtistSong: seedSong,
+                artistCounts: artistCounts
+            )
+            for song in batch {
+                if let key = QueueBuilder.artistSet(song.artist).min() {
+                    artistCounts[key, default: 0] += 1
+                }
+            }
+            picked += batch
+        }
+        return picked.map { song in
             var tagged = song
             tagged.radioName = seedSong.radioName
             tagged.playbackSource = seedSong.playbackSource
             tagged.playbackSourceType = seedSong.playbackSourceType
             tagged.playbackSourceId = seedSong.playbackSourceId
             return tagged.asQueueEntry(.autoplay)
+        }
+    }
+}
+
+
+/// The writing script of a song's title and artist, as a rough language signal. YouTube gives
+/// no per-track language field, so script is what there is: it separates Hebrew from Latin
+/// from Arabic/Cyrillic/CJK well, and cannot separate languages that share a script (English
+/// from Spanish, both Latin). Used only to prefer, never to exclude.
+enum Script: Equatable {
+    case hebrew, arabic, cyrillic, latin, han, hiragana, katakana, hangul, devanagari, greek, thai, armenian, georgian
+
+    /// The dominant script among the letters of `song`'s title and artist, or nil when there
+    /// are no letters to judge by (a title of digits and punctuation).
+    static func of(_ song: Song) -> Script? {
+        var counts: [Script: Int] = [:]
+        var firstSeen: [Script] = []
+        for scalar in (song.title + " " + song.artist).unicodeScalars {
+            guard let script = of(scalar) else { continue }
+            if counts[script] == nil { firstSeen.append(script) }
+            counts[script, default: 0] += 1
+        }
+        // Dominant script; a tie goes to whichever appeared first, deterministically.
+        return firstSeen.max { (counts[$0] ?? 0) < (counts[$1] ?? 0) }
+    }
+
+    private static func of(_ scalar: Unicode.Scalar) -> Script? {
+        switch scalar.value {
+        case 0x0590...0x05FF: return .hebrew
+        case 0x0600...0x06FF, 0x0750...0x077F, 0x08A0...0x08FF: return .arabic
+        case 0x0400...0x04FF: return .cyrillic
+        case 0x0041...0x005A, 0x0061...0x007A, 0x00C0...0x024F: return .latin
+        case 0x4E00...0x9FFF: return .han
+        case 0x3040...0x309F: return .hiragana
+        case 0x30A0...0x30FF: return .katakana
+        case 0xAC00...0xD7AF: return .hangul
+        case 0x0900...0x097F: return .devanagari
+        case 0x0370...0x03FF: return .greek
+        case 0x0E00...0x0E7F: return .thai
+        case 0x0530...0x058F: return .armenian
+        case 0x10A0...0x10FF: return .georgian
+        default: return nil
         }
     }
 }

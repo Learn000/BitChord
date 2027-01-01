@@ -69,6 +69,45 @@ final class AutoplayLoaderTests: XCTestCase {
         XCTAssertTrue(radio.requested.isEmpty)
     }
 
+    /// Only the head of YouTube's list feeds a batch while the head still has something new:
+    /// with r1...r14 already queued, a one-track top-up takes r15, the last of the 15-head,
+    /// not anything deeper.
+    func testABatchDrawsOnlyFromTheHeadOfTheList() async throws {
+        let radio = FakeRadioSource()
+        radio.setStation("seed", station("r", count: 30))
+        let existing = [testSong("seed")] + station("r", count: 14)
+        let tracks = try await AutoplayLoader(source: radio).loadTracks(existing: existing, seedSong: testSong("seed"), limit: 1)
+        XCTAssertEqual(tracks.map(\.videoId), ["r15"])
+        XCTAssertEqual(AutoplayLoader.similarHeadCount(limit: 10), 15)
+        XCTAssertEqual(AutoplayLoader.similarHeadCount(limit: 24), 36)
+    }
+
+    /// When the head is exhausted the batch widens instead of starving or repeating.
+    func testAnExhaustedHeadWidensInsteadOfRepeating() async throws {
+        let radio = FakeRadioSource()
+        radio.setStation("seed", station("r", count: 30))
+        let existing = [testSong("seed")] + station("r", count: 15)
+        let tracks = try await AutoplayLoader(source: radio).loadTracks(existing: existing, seedSong: testSong("seed"), limit: 2)
+        XCTAssertEqual(tracks.map(\.videoId), ["r16", "r17"])
+    }
+
+    /// Language preference by script: a Hebrew seed prefers Hebrew-written tracks from the
+    /// head, and fills from the rest when there are not enough — never an empty batch.
+    func testTheSeedsScriptIsPreferredButNeverRequired() async throws {
+        let radio = FakeRadioSource()
+        radio.setStation("seed", [
+            Song(videoId: "en1", title: "English One", artist: "Singer A"),
+            Song(videoId: "he1", title: "שיר ראשון", artist: "זמר א"),
+            Song(videoId: "en2", title: "English Two", artist: "Singer B"),
+            Song(videoId: "he2", title: "שיר שני", artist: "זמר ב"),
+        ])
+        let seed = Song(videoId: "seed", title: "שיר מקורי", artist: "זמר מקורי")
+        let preferred = try await AutoplayLoader(source: radio).loadTracks(existing: [seed], seedSong: seed, limit: 2)
+        XCTAssertEqual(preferred.map(\.videoId), ["he1", "he2"], "Hebrew first for a Hebrew seed")
+        let filled = try await AutoplayLoader(source: radio).loadTracks(existing: [seed], seedSong: seed, limit: 4)
+        XCTAssertEqual(filled.map(\.videoId), ["he1", "he2", "en1", "en2"], "then fills from the rest")
+    }
+
     func testAFailedRadioThrows() async {
         let radio = FakeRadioSource()
         radio.setFailure("seed")
@@ -112,7 +151,7 @@ final class AutoplayQueueTests: XCTestCase {
 
     func testEachTransitionTopsTheQueueBackUpToTen() async {
         let radio = FakeRadioSource()
-        radio.setStation("now", station("r", count: 10))
+        radio.setStation("now", station("r", count: 15))
         radio.setStation("r1", station("s", count: 10))
         let (controller, _) = makeController(radio: radio)
         controller.setItems([testSong("now")], startIndex: 0)
@@ -122,8 +161,24 @@ final class AutoplayQueueTests: XCTestCase {
         controller.trackDidFinish()
         await controller.waitForAutoplay()
         XCTAssertEqual(controller.state.upcoming.filter(\.fromAutoplay).count, 10)
-        XCTAssertEqual(controller.state.upcomingIds.last, "s1", "one new suggestion appended after those waiting")
-        XCTAssertEqual(radio.requests, ["now", "r1"])
+        XCTAssertEqual(controller.state.upcomingIds.last, "r11", "one new suggestion appended after those waiting")
+        XCTAssertEqual(radio.requests, ["now", "now"], "top-ups re-seed from the original track, not the one playing")
+    }
+
+    /// A manually chosen track replaces the session seed: after it, top-ups seed from it.
+    func testAManualTrackReplacesTheOriginalSeed() async {
+        let radio = FakeRadioSource()
+        radio.setStation("now", station("r", count: 15))
+        radio.setStation("mine", station("m", count: 15))
+        let (controller, _) = makeController(radio: radio)
+        controller.setItems([testSong("now")], startIndex: 0)
+        await controller.waitForAutoplay()
+        controller.playSong(testSong("mine"), source: QueueSource(title: "Search", type: .search))
+        await controller.waitForAutoplay()
+        XCTAssertEqual(radio.requests, ["now", "mine"])
+        controller.trackDidFinish()
+        await controller.waitForAutoplay()
+        XCTAssertEqual(radio.requests, ["now", "mine", "mine"], "and then stays on the new original")
     }
 
     func testNothingIsLoadedWhileTenAreAlreadyQueued() async {

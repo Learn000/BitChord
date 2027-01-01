@@ -24,10 +24,21 @@ public enum QueueBuilder {
 
     /// The subset of `candidates` worth appending after `existing`: nothing already queued, nothing
     /// repeated, at most `limit` tracks.
-    public static func extend(existing: [Song], candidates: [Song], limit: Int) -> [Song] {
+    public static func extend(
+        existing: [Song],
+        candidates: [Song],
+        limit: Int,
+        seedArtistSong: Song? = nil,
+        artistCounts: [String: Int] = [:]
+    ) -> [Song] {
         var taken = existing
-        var perArtist: [String: Int] = [:]
-        let seedArtists = existing.last.map { artistSet($0.artist) } ?? []
+        // Counts carried in from earlier tiers of the same batch, so the per-artist cap is
+        // per batch and not per tier.
+        var perArtist = artistCounts
+        // The seed artist's room is measured against the song the station was seeded on, which
+        // is not necessarily the last thing in `existing` once AutoPlay re-seeds from the
+        // original track instead of the one now playing.
+        let seedArtists = (seedArtistSong ?? existing.last).map { artistSet($0.artist) } ?? []
         var out: [Song] = []
 
         // A mix pairs all but every track with its own music-video upload — the same recording

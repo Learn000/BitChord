@@ -110,6 +110,16 @@ public final class PlaybackQueueController {
     /// Every song AutoPlay has offered or played this session, for "Don't repeat suggestions" once
     /// a song scrolls out of the live queue. Never persisted: a fresh launch is a fresh session.
     @ObservationIgnored private var sessionSongHistory: [Song] = []
+    /// The track this AutoPlay/radio session was seeded on. While AutoPlay's own tracks play,
+    /// top-ups re-seed from here instead of from the track now playing, so the station stays
+    /// close to what the listener started from instead of drifting one step further with every
+    /// song. A manually chosen track replaces it (see ``loadAutoplayForCurrentTrack()``).
+    @ObservationIgnored private var autoplayOriginalSeed: Song?
+    /// AutoPlay tracks that have played in this session, so re-seeding from the original track
+    /// (whose list comes back the same every time) never offers one again once it has scrolled
+    /// out of the live queue. Unplayed tracks taken back (AutoPlay switched off) are not in
+    /// here, so switching back on can offer them again. Bounded; reset with the seed.
+    @ObservationIgnored private var autoplayPlayedHistory: [Song] = []
 
     /// - Parameters:
     ///   - settings: shuffle, repeat and AutoPlay are read from and written back to it.
@@ -303,6 +313,7 @@ public final class PlaybackQueueController {
         guard !controlsLocked else { return .refusedByHost }
 
         beginRadioQueue()
+        autoplayOriginalSeed = seed
         if let current = state.currentSong, current.videoId == song.videoId {
             onLocalIntent?()
             // The playing entry itself stays, so the track carries on where it is. Android can't
@@ -344,6 +355,7 @@ public final class PlaybackQueueController {
         guard !controlsLocked else { return .refusedByHost }
 
         beginRadioQueue()
+        autoplayOriginalSeed = seed
         var kept = active
         kept.radioName = seed.radioName
         commit([kept] + related, currentIndex: 0)
@@ -1037,8 +1049,25 @@ public final class PlaybackQueueController {
         if isPlaylistContext(current) {
             guard let radioSeed = playlistRadioSeed(for: current) else { return }
             seedSong = radioSeed
+            if autoplayOriginalSeed?.videoId != seedSong.videoId {
+                autoplayOriginalSeed = seedSong
+                autoplayPlayedHistory = []
+            }
+        } else if current.fromAutoplay, let original = autoplayOriginalSeed {
+            // AutoPlay's own track is playing: top up from the track the session started on,
+            // not from this one, so similarity does not drift song by song.
+            seedSong = original
+            if !autoplayPlayedHistory.contains(where: { $0.videoId == current.videoId }) {
+                autoplayPlayedHistory.append(current)
+                if autoplayPlayedHistory.count > 500 { autoplayPlayedHistory.removeFirst(autoplayPlayedHistory.count - 500) }
+            }
         } else {
+            // A track the listener chose (or a context track) starts a new session seed.
             seedSong = current
+            if autoplayOriginalSeed?.videoId != current.videoId {
+                autoplayOriginalSeed = current
+                autoplayPlayedHistory = []
+            }
         }
         guard needed > 0, autoplaySeed != seedSong.videoId else { return }
         autoplaySeed = seedSong.videoId
@@ -1074,7 +1103,8 @@ public final class PlaybackQueueController {
         var emptyRefreshesRemaining = AutoplayPolicy.maxEmptyRefreshes
         while !Task.isCancelled {
             guard autoplayWanted(), autoplayLoadStillValid(for: current) else { return }
-            let existing = settings.dontRepeatSuggestions ? state.songs + sessionSongHistory : state.songs
+            let existing = state.songs + autoplayPlayedHistory
+                + (settings.dontRepeatSuggestions ? sessionSongHistory : [])
             var resolved: [Song] = []
             do {
                 resolved = try await autoplayLoader.loadTracks(existing: existing, seedSong: seedSong, limit: remaining)
@@ -1214,6 +1244,14 @@ public final class PlaybackQueueController {
         let before = (old.code, old.partyAutoplayEnabled, AutoplayPolicy.supplierId(party: old))
         let after = (party.code, party.partyAutoplayEnabled, AutoplayPolicy.supplierId(party: party))
         guard before != after else { return }
+        if old.code != party.code {
+            // Entering or leaving a party changes whose queue this is: the session seed (and
+            // its played history) belongs to the queue it was seeded in, and a supplier
+            // takeover mid-party must not seed the party's station from a personal track.
+            // With no seed, the next load seeds from the track now playing.
+            autoplayOriginalSeed = nil
+            autoplayPlayedHistory = []
+        }
         if old.inParty, !party.inParty {
             // Out of the party, the queue held here is this user's own again, and the snapshot has to
             // describe it before the next playhead sample writes an index into it: nothing was
@@ -1235,6 +1273,8 @@ public final class PlaybackQueueController {
         repeatAllStash = []
         repeatAllStashSeed = nil
         sessionSongHistory = []
+        autoplayOriginalSeed = nil
+        autoplayPlayedHistory = []
         persistedQueueStart = 0
         // In a party the snapshot on disk is the personal queue, which this station doesn't
         // replace (commitRadioQueue won't write the party's): Android cleared it here regardless.
